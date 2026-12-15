@@ -9,6 +9,8 @@
 //! - `AURSAVR_REALISM=1` renders the Realistic mode.
 //! - `AURSAVR_DANCE=0|1|2` picks its motion style (calm, rolling, substorm).
 //! - `AURSAVR_INTENSITY=<0.2..2.0>` sets the intensity (default 1.0).
+//! - `AURSAVR_STARS=<0..1>` sets the star density (default 0.5; the saver's
+//!   own default is 0.3).
 //! - `AURSAVR_STRIP=start,step,count[,seed[,horizon]]` writes one contact
 //!   sheet (4 frames per row, in time order) instead of the still shots, so
 //!   motion can be judged: `count` frames `step` seconds apart from `start`.
@@ -93,6 +95,8 @@ fn main() {
 
     let intensity =
         std::env::var("AURSAVR_INTENSITY").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let star_density: f32 =
+        std::env::var("AURSAVR_STARS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
 
     let camera = std::env::var("AURSAVR_CAMERA")
         .ok()
@@ -150,7 +154,7 @@ fn main() {
             palette: classic,
             brightness: 1.0,
             intensity,
-            star_density: 0.5,
+            star_density,
             horizon,
             camera,
             pan,
