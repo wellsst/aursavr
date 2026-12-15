@@ -48,7 +48,7 @@ fn main() {
 
     let format = wgpu::TextureFormat::Bgra8Unorm;
     // AURSAVR_REALISM=1 benches the Realistic renderer; AURSAVR_DANCE picks
-    // its motion style (0, 1 or 2). AURSAVR_T0 is the animation time the
+    // its motion style (0 Calm, 1 Rolling, 2 Substorm). AURSAVR_T0 is the animation time the
     // run starts at (default 10 s), and AURSAVR_HORIZON a horizon's config
     // name. AURSAVR_TSTEP adds that many seconds of animation per round of
     // frames, so that a short run samples a long stretch of the animation
@@ -66,6 +66,7 @@ fn main() {
     }
     cfg.dance = match std::env::var("AURSAVR_DANCE").as_deref() {
         Ok("0") => aursavr::scene::Dance::Calm,
+        Ok("1") => aursavr::scene::Dance::Rolling,
         Ok("2") => aursavr::scene::Dance::Substorm,
         _ => cfg.dance,
     };
