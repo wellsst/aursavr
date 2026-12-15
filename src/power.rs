@@ -46,15 +46,17 @@ pub fn on_battery() -> bool {
 }
 
 /// Picks battery values (including the Efficient look) only when
-/// `cfg.battery_aware && on_battery`. Works
+/// `cfg.battery_aware && on_battery`, and never above the mains frame rate and
+/// scale. Works
 /// from a clamped copy, so the result is sane (fps >= 1, scale in (0, 1])
 /// even for an unclamped `Config`.
 pub fn effective_profile(cfg: &Config, on_battery: bool) -> Profile {
     let cfg = cfg.clamped();
     if cfg.battery_aware && on_battery {
+        // Never above the mains values: battery is meant to cost less.
         Profile {
-            fps: cfg.battery_fps,
-            render_scale: cfg.battery_scale,
+            fps: cfg.battery_fps.min(cfg.fps_cap),
+            render_scale: cfg.battery_scale.min(cfg.resolution_scale),
             realism: Realism::Efficient,
         }
     } else {
@@ -65,6 +67,27 @@ pub fn effective_profile(cfg: &Config, on_battery: bool) -> Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_never_costs_more_than_mains() {
+        // A mains cap below the battery values must not be exceeded on battery.
+        let cfg = Config {
+            fps_cap: 10,
+            battery_fps: 30,
+            resolution_scale: 0.3,
+            battery_scale: 0.5,
+            battery_aware: true,
+            ..Config::default()
+        };
+        let on = effective_profile(&cfg, true);
+        assert_eq!(on.fps, 10);
+        assert_eq!(on.render_scale, 0.3);
+        // Lower battery values still win.
+        let cfg = Config { battery_fps: 8, battery_scale: 0.25, ..cfg };
+        let on = effective_profile(&cfg, true);
+        assert_eq!(on.fps, 8);
+        assert_eq!(on.render_scale, 0.25);
+    }
 
     #[test]
     fn classify_table() {
