@@ -1,0 +1,64 @@
+# CLAUDE.md
+
+Guidance for Claude Code (and humans) working in this repository.
+
+## What this is
+
+Windows aurora screensaver (`.scr`): aurora islands over a starfield with a layered landscape horizon. The sky and the far and middle land layers drift slowly; the nearest trees stand still and now and then cross-fade to a new stretch of ground (a slow creep made their thin treetops shimmer). It defaults to the richer Realistic look, which costs a few GPU points more than the cheap Efficient look (full-screen on the reference machine: about 21% against about 17%); on battery it falls back to Efficient. Efficiency stays a requirement: measure it, and keep Efficient cheap. See `docs/SPEC.md` for scope and the efficiency targets.
+
+## Stack
+
+Confirmed by the author (versions are the latest stable seen on crates.io on 2026-12-12; check the installed version and its docs before using any API):
+
+- Rust (cargo/rustc 1.96.1), producing a single `.scr` executable.
+- `wgpu` 30.x (NOT 31: `egui-wgpu` 0.38 depends on `wgpu ^30.0`, and the settings preview must share one wgpu): rendering, with a WGSL fragment shader (`src/render/aurora.wgsl`). wgpu picks the backend (Vulkan on the reference machine); `WGPU_BACKEND` overrides it.
+- `winit` 0.30.x: fullscreen windows, one per monitor.
+- `windows` 0.101.x: screensaver args (`/s`, `/c`, `/p`), power/battery state.
+- `egui` / `eframe` 0.38.x: settings window, with a live preview from the same renderer.
+- `serde` + `toml`: config at `%APPDATA%\aursavr\config.toml`.
+- Install via a PowerShell script (no installer in v1).
+
+Reference/test machine: Intel Core i9-13900HK, Intel Iris Xe integrated GPU, with a 3440x1440 primary and a 1920x1080 secondary display. Measure efficiency on it.
+
+## Running it
+
+- Saver: `cargo run --release -- /s`. Settings: `cargo run --release -- /c`. Both take over the screen or open a window, so don't run them on a machine someone is using.
+- Install (per user, no admin): `scripts/install.ps1`; see `docs/INSTALL.md`. `-DryRun` and `-Destination <dir>` test it without touching the real install.
+- Measuring GPU/CPU: `docs/MEASURING.md` (real saver plus the headless `bench` example).
+- A running `aursavr.exe` is locked on Windows: to keep a settings window or saver open while rebuilding, run a copy of `target\release\aursavr.exe` from another folder.
+- Before a full-screen measurement: check `Get-Process LogonUI` (a locked session throttles presents to ~10 fps), keep hands off (a mouse move over ~10 px ends the run), and confirm delivered frames (~59/s total at a 30 fps cap on two screens). The headless `bench` is only for relative comparisons: it missed a 3-4 point GPU rise on the Iris Xe, so confirm with the real saver.
+- Nobody at the machine means sleeping displays, and those throttle presents to about 25 frames/s in total, like a lock. Half-rate A/B comparisons mislead (a +1.3 gap read +3.5 at full rate), so measure with the user present and check delivered frames first.
+- A baseline build of a same-named package at another path (for example a `git archive` export) is treated as fresh and reuses the new build. Give it its own `CARGO_TARGET_DIR`.
+- The bench needs `AURSAVR_REALISM=0` to measure Efficient, because Realistic is the default; `1` forces Realistic.
+- Errors and panics are appended to `%APPDATA%\aursavr\aursavr.log`.
+
+## Conventions
+
+- Tests: `cargo test` (unit tests in each module; headless GPU render tests in `tests/render.rs`). Keep `cargo build --release` and `cargo build --release --examples` warning-free.
+- Never state a crate API from memory. Check the installed version's docs or source first.
+- Efficiency is a feature: measure GPU/CPU with the counter script in `docs/MEASURING.md` (Task Manager can't be watched while the saver runs) against the targets in `docs/SPEC.md` before calling work done.
+- Commits: small, one change each, imperative subject line.
+- Keep `docs/SPEC.md` current when scope changes; it is the source of truth for what "done" means.
+- Line endings are mixed (most `.rs` are CRLF, `aurora.wgsl` is LF): match each file's endings in multi-line edits.
+- The trunk is `main` on GitHub (`wellsst/aursavr`). Feature branches are local and merge into `main`. The public history starts at the first release; earlier history was dropped before publishing.
+
+## Rendering gotchas
+
+- WGSL errors only surface at runtime (`Renderer::new` builds the shader), so run `cargo test` or the dump example after every shader edit. Look at output with `AURSAVR_REALISM=1 cargo run --release --example dump -- <dir> 1920 1080 0.5` and open the PNGs.
+- `Uniforms` in `src/render/mod.rs` and `aurora.wgsl` must match exactly, padding included. On Windows wgpu 30 compiles WGSL through FXC, where unrolled loops are much cheaper than rolled ones.
+- A new `Config` field must also go in the `take!` list in `Config::load_from`, or it saves but never loads.
+- The land is drawn at the target's own resolution in the final pass (sky offscreen at low resolution, land band over it). `LAND_STRIPS` is declared in `aurora.wgsl` and `mod.rs` and a test keeps them equal; the columns texture is `max(target width, offscreen width)` wide (rows 0-3 sky, 4-5 land).
+- To prove a shader change leaves the picture alone, render the old shader (`git show HEAD:src/render/aurora.wgsl`) and the new one with the identical `dump` command and compare. Old reference images may have used other parameters. A 3440×1440 PNG diff in PowerShell takes minutes, so run several in parallel.
+- To revert a temporary edit (a diagnostic variant), `cp` the saved copy back: `git stash pop` and `git checkout` rewrite working-tree line endings under autocrlf.
+- Look settings: `Realism` (efficient | realistic), `Dance`, `Detail`, `TreeShape` (simple | natural), `TreeLight` (off | soft | rich); all but `Realism` are Realistic only, and the shader gates the tree ones on `u.realism == 1u`. On battery, `power::effective_profile` draws Realistic as Efficient.
+
+## How to work here
+
+- Read this file and `docs/SPEC.md` first.
+- Write a failing test before behaviour changes.
+- Ask before adding a dependency or changing the stack.
+
+## codeagnt
+
+- Work items live in `.codeagnt/queue/` as markdown files with a `state:` frontmatter field.
+- This file is the default foundation doc read at the start of every picked-up task.

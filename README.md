@@ -1,0 +1,68 @@
+# aursavr
+
+An efficient aurora screensaver for Windows.
+
+![Aurora curtains over a mountain ridge](docs/images/mountains.png)
+
+It draws aurora over a starfield and a layered landscape horizon (pines, forest edge, lake shore, mountains or a flat snowfield). It is a single `.scr` written in Rust, rendered on the GPU with [wgpu](https://wgpu.rs), and built to cost as little as it can.
+
+![Aurora over a lake](docs/images/lake.png)
+
+## Install
+
+Download the latest zip from [Releases](https://github.com/wellsst/aursavr/releases), unzip it, and in PowerShell run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It installs for the current user only (no admin) and makes aursavr your screensaver. Try it with `%LOCALAPPDATA%\aursavr\aursavr.scr /s`; any key or mouse movement exits. Settings open from Screen Saver Settings, or with `aursavr.scr /c`.
+
+The binary is not code-signed, so Windows SmartScreen may warn the first time you run it. See [docs/INSTALL.md](docs/INSTALL.md) for details, uninstalling and troubleshooting, or to build it yourself.
+
+Needs Windows 10 or 11 and a GPU with Vulkan or DirectX 12 drivers. Without one it shows black screens that still exit on input, and says why in `%APPDATA%\aursavr\aursavr.log`.
+
+## What it does
+
+- **Two looks.** *Realistic* (the default) draws up to four independent aurora islands in a 3D sky, each born, drifting, curling and fading on its own timeline, with the aurora lighting the trees. *Efficient* is the cheap per-column look. On battery, Realistic is drawn as Efficient at a lower frame rate and resolution.
+- **A slow camera.** The sky and the far and middle land layers drift. The nearest trees stand still and now and then cross-fade to a new stretch of ground.
+- **One aurora per monitor**, or blank the secondary monitors.
+- **Settings** in a window with a live preview: palette (including custom colours), brightness, star density, horizon, aurora dance and detail, tree shape and light, motion and performance. They are stored in `%APPDATA%\aursavr\config.toml`.
+
+## How much it costs
+
+Measured as the process's GPU (3D engine) and CPU share on an Intel Core i9-13900HK with Iris Xe graphics, running full-screen on a 3440x1440 and a 1920x1080 display at a 30 fps cap:
+
+| Look | GPU | CPU |
+| --- | --- | --- |
+| Efficient | about 17% | about 0.3% |
+| Realistic (default) | about 21% | about 0.3% |
+
+A newer or discrete GPU will read lower. How these were measured, and the caveats, are in [docs/MEASURING.md](docs/MEASURING.md); what the project is aiming for is in [docs/SPEC.md](docs/SPEC.md).
+
+## Build from source
+
+You need the Rust toolchain from <https://rustup.rs>.
+
+```powershell
+cargo build --release          # target\release\aursavr.exe
+cargo test                     # unit tests and headless GPU render tests
+scripts\install.ps1            # build and install for the current user
+```
+
+`cargo run --release -- /s` runs the saver full-screen and `-- /c` opens settings. [CLAUDE.md](CLAUDE.md) has the working notes: the rendering gotchas, how to measure, and the project's conventions.
+
+## Contributing
+
+Issues and pull requests are welcome. Efficiency is a feature here: a change that makes the saver cost more should say by how much, measured the way [docs/MEASURING.md](docs/MEASURING.md) describes.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you say otherwise, any contribution you submit for inclusion is dual-licensed as above, with no additional terms or conditions.
+
+Third-party crates and bundled fonts are listed with their licenses in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).

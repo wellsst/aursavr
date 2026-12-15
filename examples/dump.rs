@@ -1,0 +1,251 @@
+//! Render a few frames to PNG for eyeballing the shader.
+//!
+//! Usage: cargo run --example dump -- <output dir> [width height scale]
+//!
+//! Defaults: 1920x1080 at scale 0.5. The scale is budgeted for the size
+//! exactly as the full-screen saver does (`frame::budgeted_scale`).
+//!
+//! Environment:
+//! - `AURSAVR_REALISM=1` renders the Realistic mode.
+//! - `AURSAVR_DANCE=0|1|2` picks its motion style (calm, rolling, substorm).
+//! - `AURSAVR_INTENSITY=<0.2..2.0>` sets the intensity (default 1.0).
+//! - `AURSAVR_STRIP=start,step,count[,seed[,horizon]]` writes one contact
+//!   sheet (4 frames per row, in time order) instead of the still shots, so
+//!   motion can be judged: `count` frames `step` seconds apart from `start`.
+//!   `horizon` is 0 pines, 1 mountains, 2 flat, 3 forest, 4 lake.
+//! - `AURSAVR_T0=<seconds>` is added to every still shot's time.
+//! - `AURSAVR_CAMERA=x,y` sets the camera offset (default 0,0).
+//! - `AURSAVR_PAN=<screen heights>` sets the pan along the landscape.
+//! - `AURSAVR_NEAR=from,to,fade` sets the near land's stretch of ground and
+//!   its fade between two (default 0,0,0, which holds the land still).
+//! - `AURSAVR_CAMSPEED=<speed>` instead moves the camera, the pan and the near
+//!   land's stretch as the saver does at that camera speed, from each frame's
+//!   time.
+//! - `AURSAVR_DETAIL=light|standard|rich` picks the Realistic detail level.
+//! - `AURSAVR_TREES=simple|natural` picks the Realistic tree shape (default
+//!   natural), `AURSAVR_TREELIGHT=off|soft|rich` how the aurora lights the land
+//!   (default soft).
+
+use aursavr::frame::budgeted_scale;
+use aursavr::render::Renderer;
+use aursavr::scene::{Dance, Detail, Horizon, Realism, SceneParams, TreeLight, TreeShape};
+use std::path::PathBuf;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let out_dir = PathBuf::from(args.first().cloned().unwrap_or_else(|| ".".into()));
+    let arg = |i: usize| args.get(i).and_then(|a| a.parse::<f32>().ok());
+    // Zero, negative or NaN sizes become 1 (an `as` cast saturates to 0),
+    // since a zero-sized texture would panic.
+    let w = arg(1).map_or(1920, |v| v as u32).max(1);
+    let h = arg(2).map_or(1080, |v| v as u32).max(1);
+    let scale = budgeted_scale(arg(3).unwrap_or(0.5), (w, h));
+    eprintln!("{w}x{h}, effective scale {scale:.3}");
+    std::fs::create_dir_all(&out_dir).expect("create output dir");
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        ..Default::default()
+    }))
+    .expect("no wgpu adapter");
+    eprintln!("adapter: {}", adapter.get_info().name);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("dump device"),
+        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        ..Default::default()
+    }))
+    .expect("request_device failed");
+
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, &queue, format);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("dump target"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    // Rows are padded to the 256-byte copy alignment.
+    let row_bytes = (w * 4).div_ceil(256) * 256;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("dump readback"),
+        size: u64::from(row_bytes) * u64::from(h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let classic = aursavr::scene::scene_params(&aursavr::config::Config::default(), 0.0, 1).palette;
+    let realism = if std::env::var("AURSAVR_REALISM").as_deref() == Ok("1") {
+        Realism::Realistic
+    } else {
+        Realism::Efficient
+    };
+    let dance = match std::env::var("AURSAVR_DANCE").as_deref() {
+        Ok("0") => Dance::Calm,
+        Ok("2") => Dance::Substorm,
+        _ => Dance::Rolling,
+    };
+
+    let intensity =
+        std::env::var("AURSAVR_INTENSITY").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+
+    let camera = std::env::var("AURSAVR_CAMERA")
+        .ok()
+        .and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
+        })
+        .unwrap_or([0.0, 0.0]);
+
+    let pan: f32 = std::env::var("AURSAVR_PAN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let cam_speed: Option<f32> =
+        std::env::var("AURSAVR_CAMSPEED").ok().and_then(|v| v.parse().ok());
+    let near: [f32; 3] = std::env::var("AURSAVR_NEAR")
+        .ok()
+        .and_then(|v| {
+            let mut it = v.split(',').map(|x| x.trim().parse::<f32>());
+            Some([it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?])
+        })
+        .unwrap_or([0.0; 3]);
+    let tree_shape = match std::env::var("AURSAVR_TREES").as_deref() {
+        Ok("simple") => TreeShape::Simple,
+        _ => TreeShape::Natural,
+    };
+    let tree_light = match std::env::var("AURSAVR_TREELIGHT").as_deref() {
+        Ok("off") => TreeLight::Off,
+        Ok("rich") => TreeLight::Rich,
+        _ => TreeLight::Soft,
+    };
+    let detail = match std::env::var("AURSAVR_DETAIL").as_deref() {
+        Ok("light") => Detail::Light,
+        Ok("rich") => Detail::Rich,
+        _ => Detail::Standard,
+    };
+
+    let mut shoot = |horizon: Horizon, seed: u32, time: f32| -> Vec<u8> {
+        let (camera, pan, near) = match cam_speed {
+            Some(s) => {
+                let n = aursavr::camera::foreground_stretch(time, s, seed);
+                (
+                    aursavr::camera::camera_offset(time, s, seed),
+                    aursavr::camera::pan_offset(time, s, seed),
+                    [n.from, n.to, n.fade],
+                )
+            }
+            None => (camera, pan, near),
+        };
+        let params = SceneParams {
+            realism,
+            dance,
+            detail,
+            tree_shape,
+            tree_light,
+            time,
+            seed,
+            palette: classic,
+            brightness: 1.0,
+            intensity,
+            star_density: 0.5,
+            horizon,
+            camera,
+            pan,
+            near_from: near[0],
+            near_to: near[1],
+            near_fade: near[2],
+        };
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("dump") });
+        renderer.render(&mut encoder, &view, (w, h), scale, &params);
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("map failed"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll failed");
+        let padded = readback.get_mapped_range(..).expect("mapped range").to_vec();
+        let pixels: Vec<u8> = padded
+            .chunks(row_bytes as usize)
+            .flat_map(|row| &row[..(w * 4) as usize])
+            .copied()
+            .collect();
+        readback.unmap();
+        pixels
+    };
+
+    if let Ok(strip) = std::env::var("AURSAVR_STRIP") {
+        let v: Vec<f32> = strip.split(',').filter_map(|a| a.trim().parse().ok()).collect();
+        let (start, step) = (v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(2.0));
+        let count = v.get(2).map_or(8, |c| *c as u32).max(1);
+        let seed = v.get(3).map_or(1, |s| *s as u32);
+        let horizon = match v.get(4).map(|h| *h as u32) {
+            Some(1) => Horizon::Mountains,
+            Some(2) => Horizon::Flat,
+            Some(3) => Horizon::Forest,
+            Some(4) => Horizon::Lake,
+            _ => Horizon::Pines,
+        };
+        let cols = count.min(4);
+        let rows = count.div_ceil(cols);
+        let (sw, sh) = ((cols * w) as usize, (rows * h) as usize);
+        let mut sheet = vec![0u8; sw * sh * 4];
+        for i in 0..count {
+            let frame = shoot(horizon, seed, start + step * i as f32);
+            let (cx, cy) = ((i % cols * w) as usize, (i / cols * h) as usize);
+            for y in 0..h as usize {
+                let src = &frame[y * w as usize * 4..(y + 1) * w as usize * 4];
+                let at = ((cy + y) * sw + cx) * 4;
+                sheet[at..at + src.len()].copy_from_slice(src);
+            }
+        }
+        let name = format!("strip_{dance:?}_s{seed}_t{start}_dt{step}.png").to_lowercase();
+        write_png(&out_dir.join(name), sw as u32, sh as u32, &sheet);
+        return;
+    }
+
+    let shots = [
+        ("pines_s1_t10", Horizon::Pines, 1, 10.0),
+        ("pines_s1_t40", Horizon::Pines, 1, 40.0),
+        ("pines_s7_t10", Horizon::Pines, 7, 10.0),
+        ("mountains_s2_t20", Horizon::Mountains, 2, 20.0),
+        ("mountains_s9_t75", Horizon::Mountains, 9, 75.0),
+        ("flat_s3_t5", Horizon::Flat, 3, 5.0),
+        ("flat_s12_t300", Horizon::Flat, 12, 300.0),
+        ("forest_s4_t30", Horizon::Forest, 4, 30.0),
+        ("forest_s5_t120", Horizon::Forest, 5, 120.0),
+        ("lake_s6_t15", Horizon::Lake, 6, 15.0),
+        ("lake_s8_t200", Horizon::Lake, 8, 200.0),
+    ];
+    let t0: f32 = std::env::var("AURSAVR_T0").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    for (name, horizon, seed, time) in shots {
+        let pixels = shoot(horizon, seed, time + t0);
+        write_png(&out_dir.join(format!("{name}.png")), w, h, &pixels);
+    }
+}
+
+fn write_png(path: &std::path::Path, w: u32, h: u32, pixels: &[u8]) {
+    let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
+    let mut enc = png::Encoder::new(file, w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().expect("png header").write_image_data(pixels).expect("png data");
+    eprintln!("wrote {}", path.display());
+}

@@ -1,0 +1,710 @@
+//! Headless render tests for the aurora renderer.
+//!
+//! These need a GPU adapter. If none is available (for example on a CI box
+//! with no GPU and no software fallback), each test prints a skip message and
+//! passes.
+
+use aursavr::render::Renderer;
+use aursavr::scene::{Horizon, SceneParams};
+
+const W: u32 = 256;
+const H: u32 = 144;
+const SCALE: f32 = 0.5;
+
+fn params(seed: u32, horizon: Horizon) -> SceneParams {
+    SceneParams {
+        realism: aursavr::scene::Realism::Efficient,
+        dance: aursavr::scene::Dance::Rolling,
+        detail: aursavr::scene::Detail::Standard,
+        tree_shape: aursavr::scene::TreeShape::Natural,
+        tree_light: aursavr::scene::TreeLight::Soft,
+        time: 12.5,
+        seed,
+        palette: [[0.9, 0.2, 0.6], [0.15, 1.0, 0.45], [0.55, 0.2, 0.9]],
+        brightness: 1.0,
+        intensity: 0.7,
+        star_density: 0.5,
+        horizon,
+        camera: [0.0, 0.0],
+        pan: 0.0,
+        near_from: 0.0,
+        near_to: 0.0,
+        near_fade: 0.0,
+    }
+}
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+fn gpu() -> Option<Gpu> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        ..Default::default()
+    }))
+    .or_else(|_| {
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: true,
+            ..Default::default()
+        }))
+    });
+    let adapter = match adapter {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("SKIP: no wgpu adapter available ({e}); render tests not run");
+            return None;
+        }
+    };
+    let info = adapter.get_info();
+    eprintln!("render test adapter: {} ({:?})", info.name, info.backend);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("aursavr test device"),
+        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        ..Default::default()
+    }))
+    .expect("request_device failed");
+    Some(Gpu { device, queue })
+}
+
+/// Render one frame at W x H into an Rgba8Unorm texture and return tightly
+/// packed RGBA bytes.
+fn render(gpu: &Gpu, renderer: &mut Renderer, p: &SceneParams) -> Vec<u8> {
+    render_as(gpu, renderer, p, wgpu::TextureFormat::Rgba8Unorm)
+}
+
+/// As [`render`], into a 4-byte-per-pixel texture of `format`.
+fn render_as(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    p: &SceneParams,
+    format: wgpu::TextureFormat,
+) -> Vec<u8> {
+    render_target(gpu, renderer, p, format, (W, H), (W, H), SCALE)
+}
+
+/// Render into a `target` sized texture, passing `render_size` and `scale`
+/// to the renderer (they may disagree with the target, to probe edge cases).
+fn render_target(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    p: &SceneParams,
+    format: wgpu::TextureFormat,
+    target: (u32, u32),
+    render_size: (u32, u32),
+    scale: f32,
+) -> Vec<u8> {
+    let (w, h) = target;
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test target"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let unpadded = w * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded = unpadded.div_ceil(align) * align;
+    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: (padded * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("test") });
+    renderer.render(&mut encoder, &view, render_size, scale, p);
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    gpu.queue.submit([encoder.finish()]);
+
+    readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("map failed"));
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll failed");
+    let mut out = Vec::with_capacity((unpadded * h) as usize);
+    {
+        let data = readback.get_mapped_range(..).expect("mapped range");
+        for row in 0..h {
+            let start = (row * padded) as usize;
+            out.extend_from_slice(&data[start..start + unpadded as usize]);
+        }
+    }
+    readback.unmap();
+    out
+}
+
+fn luma(px: &[u8]) -> u32 {
+    px[0] as u32 + px[1] as u32 + px[2] as u32
+}
+
+#[test]
+fn renders_deterministic_varied_aurora_with_horizon() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+
+    let pines = params(1, Horizon::Pines);
+    let a = render(&gpu, &mut renderer, &pines);
+    assert_eq!(a.len(), (W * H * 4) as usize);
+
+    // (a) the image is not a flat fill.
+    let first = &a[0..4];
+    assert!(a.chunks(4).any(|px| px != first), "all pixels are identical");
+
+    // (b) same params give identical bytes.
+    let b = render(&gpu, &mut renderer, &pines);
+    assert!(a == b, "same params rendered different bytes");
+
+    // (c) a different seed gives different bytes.
+    let c = render(&gpu, &mut renderer, &params(2, Horizon::Pines));
+    assert!(a != c, "different seed rendered identical bytes");
+
+    // (d) bottom row (silhouette) is darker than the brightest sky pixel.
+    let row = (W * 4) as usize;
+    let bottom_max = a[row * (H as usize - 1)..].chunks(4).map(luma).max().unwrap();
+    let sky_max = a[..row * (H as usize / 2)].chunks(4).map(luma).max().unwrap();
+    eprintln!("bottom row max luma {bottom_max}, brightest sky luma {sky_max}");
+    assert!(bottom_max < sky_max, "bottom row not darker than sky");
+
+    // (e) Flat horizon differs from Pines.
+    let flat = render(&gpu, &mut renderer, &params(1, Horizon::Flat));
+    assert!(a != flat, "Flat horizon rendered identical to Pines");
+
+    eprintln!("render test ran: {} bytes per frame checked", a.len());
+}
+
+/// Every horizon, in both modes: renders without a validation error, is
+/// deterministic, differs from every other horizon, and is never pure black
+/// along the bottom row.
+#[test]
+fn every_horizon_renders_deterministic_and_distinct() {
+    use aursavr::scene::Realism;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for realism in [Realism::Efficient, Realism::Realistic] {
+        let shot = |h| SceneParams { realism, ..params(3, h) };
+        let mut frames: Vec<(Horizon, Vec<u8>)> = Vec::new();
+        for h in Horizon::ALL {
+            let a = render(&gpu, &mut renderer, &shot(h));
+            assert!(a == render(&gpu, &mut renderer, &shot(h)), "{realism:?} {h:?}: not deterministic");
+            let row = (W * 4) as usize;
+            let bottom = &a[row * (H as usize - 1)..];
+            assert!(
+                bottom.chunks(4).all(|px| luma(px) > 0),
+                "{realism:?} {h:?}: pure black land"
+            );
+            // The land differs, not just the sky: compare the bottom third.
+            let land = a[row * (H as usize * 2 / 3)..].to_vec();
+            for (other, seen) in &frames {
+                assert!(&land != seen, "{realism:?}: {h:?} looks like {other:?}");
+            }
+            frames.push((h, land));
+        }
+    }
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "wgpu validation error: {error:?}");
+}
+
+/// The Realistic mode: deterministic, not a flat fill, darker land than sky,
+/// and each dance style draws a different sky.
+#[test]
+fn realistic_renders_deterministic_and_each_dance_differs() {
+    use aursavr::scene::{Dance, Realism};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let real = |dance| SceneParams {
+        realism: Realism::Realistic,
+        dance,
+        time: 40_000.5,
+        ..params(1, Horizon::Pines)
+    };
+
+    let rolling = render(&gpu, &mut renderer, &real(Dance::Rolling));
+    let first = &rolling[0..4];
+    assert!(rolling.chunks(4).any(|px| px != first), "all pixels are identical");
+    assert!(rolling == render(&gpu, &mut renderer, &real(Dance::Rolling)), "not deterministic");
+
+    let calm = render(&gpu, &mut renderer, &real(Dance::Calm));
+    let substorm = render(&gpu, &mut renderer, &real(Dance::Substorm));
+    assert!(rolling != calm && rolling != substorm && calm != substorm, "dances look alike");
+
+    // The Efficient renderer ignores the dance.
+    let eff = |dance| SceneParams { dance, ..params(1, Horizon::Pines) };
+    assert!(
+        render(&gpu, &mut renderer, &eff(Dance::Calm))
+            == render(&gpu, &mut renderer, &eff(Dance::Substorm)),
+        "Efficient output depends on the dance"
+    );
+
+    let row = (W * 4) as usize;
+    let bottom_max = rolling[row * (H as usize - 1)..].chunks(4).map(luma).max().unwrap();
+    let sky_max = rolling[..row * (H as usize / 2)].chunks(4).map(luma).max().unwrap();
+    assert!(bottom_max < sky_max, "bottom row not darker than sky");
+}
+
+/// The Realistic detail levels: each renders, is deterministic, and draws a
+/// different sky from the others (but not a wildly different one); the
+/// Efficient renderer ignores the level.
+#[test]
+fn detail_levels_render_deterministic_and_differ() {
+    use aursavr::scene::{Detail, Realism};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mean = |px: &[u8]| px.chunks(4).map(|c| luma(c) as f64).sum::<f64>() / (px.len() / 4) as f64;
+    // Some moments have little in the sky; the levels must differ at most.
+    let mut all_differ = 0;
+    let times = [40_000.5, 133.0, 977.0, 2_500.0];
+    for time in times {
+        let real = |detail| SceneParams {
+            realism: Realism::Realistic,
+            detail,
+            time,
+            ..params(1, Horizon::Pines)
+        };
+        let shots: Vec<Vec<u8>> =
+            Detail::ALL.iter().map(|&d| render(&gpu, &mut renderer, &real(d))).collect();
+        for (shot, &d) in shots.iter().zip(&Detail::ALL) {
+            assert!(shot.chunks(4).any(|px| px != &shot[0..4]), "{d:?} is a flat fill");
+            assert!(*shot == render(&gpu, &mut renderer, &real(d)), "{d:?} not deterministic");
+        }
+        if shots[0] != shots[1] && shots[1] != shots[2] && shots[0] != shots[2] {
+            all_differ += 1;
+        }
+        // Same scene, more or less of it: overall brightness stays close.
+        let (lo, hi) = (mean(&shots[0]), mean(&shots[2]));
+        assert!((hi - lo).abs() < 0.5 * hi.max(lo), "light {lo:.1} vs rich {hi:.1} at t={time}");
+    }
+    assert!(all_differ >= 3, "levels look alike at {} of {} times", times.len() - all_differ, times.len());
+
+    let eff = |detail| SceneParams { detail, ..params(1, Horizon::Pines) };
+    assert!(
+        render(&gpu, &mut renderer, &eff(Detail::Light))
+            == render(&gpu, &mut renderer, &eff(Detail::Rich)),
+        "Efficient output depends on the detail level"
+    );
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "wgpu validation error: {error:?}");
+}
+
+/// Panning along the landscape moves the land, the nearer layers further,
+/// and leaves the Efficient sky alone.
+#[test]
+fn pan_shifts_the_land_and_not_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let row = (W * 4) as usize;
+    for h in Horizon::ALL {
+        let mut shot = |pan| render(&gpu, &mut renderer, &SceneParams { pan, ..params(4, h) });
+        let (still, moved) = (shot(0.0), shot(0.4));
+        // The top 60% of the picture is above every landscape.
+        let sky = row * (H as usize * 6 / 10);
+        assert!(still[..sky] == moved[..sky], "{h:?}: the pan changed the sky");
+        assert!(still[sky..] != moved[sky..], "{h:?}: the pan left the land alone");
+        assert!(moved == shot(0.4), "{h:?}: not deterministic");
+    }
+}
+
+/// Surfaces are usually Bgra8UnormSrgb: check that path builds, renders, and
+/// comes out about as bright as the Unorm path (the blit decodes before the
+/// hardware re-encodes).
+#[test]
+fn renders_to_srgb_bgra_target() {
+    let Some(gpu) = gpu() else { return };
+    let p = params(1, Horizon::Pines);
+    let mut unorm = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let reference = render(&gpu, &mut unorm, &p);
+
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut srgb = Renderer::new(&gpu.device, &gpu.queue, format);
+    let bgra = render_as(&gpu, &mut srgb, &p, format);
+
+    let first = &bgra[0..4];
+    assert!(bgra.chunks(4).any(|px| px != first), "sRGB render is a flat fill");
+    let max_ref = reference.chunks(4).map(luma).max().unwrap() as i32;
+    let max_srgb = bgra.chunks(4).map(luma).max().unwrap() as i32;
+    eprintln!("brightest pixel luma: Rgba8Unorm {max_ref}, Bgra8UnormSrgb {max_srgb}");
+    assert!(
+        (max_ref - max_srgb).abs() <= max_ref / 10 + 6,
+        "sRGB target brightness {max_srgb} far from Unorm {max_ref}"
+    );
+}
+
+/// Degenerate scales and sizes must be clamped, never producing a zero-sized
+/// or over-limit offscreen texture (a wgpu validation error), and a size change
+/// must rebuild the offscreen texture cleanly.
+#[test]
+fn clamps_degenerate_scale_and_size() {
+    let Some(gpu) = gpu() else { return };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+    let p = params(1, Horizon::Pines);
+    let not_flat = |px: &[u8]| px.chunks(4).any(|c| c != &px[0..4]);
+
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for scale in [0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 4.0] {
+        let px = render_target(&gpu, &mut renderer, &p, format, (W, H), (W, H), scale);
+        assert!(not_flat(&px), "scale {scale} rendered a flat fill");
+    }
+    // Zero size: the target is real, the renderer is told (0,0). Only
+    // "no panic, no validation error" is required here.
+    render_target(&gpu, &mut renderer, &p, format, (W, H), (0, 0), 1.0);
+    // Over the device's max texture dimension.
+    render_target(&gpu, &mut renderer, &p, format, (W, H), (u32::MAX, 16), 1.0);
+    // Resize to a different target.
+    let small = render_target(&gpu, &mut renderer, &p, format, (128, 72), (128, 72), 0.5);
+    assert_eq!(small.len(), 128 * 72 * 4);
+    assert!(not_flat(&small), "resized render is a flat fill");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "wgpu validation error: {error:?}");
+    eprintln!("degenerate scale/size cases ran with no validation error");
+}
+
+/// The land is drawn at the target's own resolution, so a small render scale
+/// must not blur it or make it blocky: the bottom third of the picture (all
+/// land) barely differs between a quarter-scale and a full-scale render.
+#[test]
+fn land_is_drawn_at_full_resolution() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let (w, h) = (640u32, 360u32);
+    let from = (h * 2 / 3) as usize * (w * 4) as usize;
+    for hz in [Horizon::Pines, Horizon::Forest, Horizon::Mountains, Horizon::Lake] {
+        // No stars: they are sky, drawn at the offscreen resolution.
+        let p = SceneParams { star_density: 0.0, ..params(6, hz) };
+        let mut shot = |scale| {
+            render_target(&gpu, &mut renderer, &p, wgpu::TextureFormat::Rgba8Unorm, (w, h), (w, h), scale)
+        };
+        let (coarse, fine) = (shot(0.25), shot(1.0));
+        let total: u64 = coarse[from..]
+            .iter()
+            .zip(&fine[from..])
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean = total as f64 / (coarse.len() - from) as f64;
+        eprintln!("{hz:?}: mean abs difference {mean:.3} (of 255)");
+        assert!(mean < 0.3, "{hz:?}: the land changes with the render scale ({mean:.3})");
+    }
+}
+
+/// Natural trees change the outlines in the Realistic look and nothing in
+/// Efficient, which ignores the setting.
+#[test]
+fn natural_trees_differ_from_simple_ones_only_in_realistic() {
+    use aursavr::scene::{Realism, TreeShape};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let (w, h) = (640u32, 360u32);
+    for hz in [Horizon::Forest, Horizon::Pines] {
+        let shot = |realism, tree_shape, renderer: &mut Renderer| {
+            let p = SceneParams { realism, tree_shape, star_density: 0.0, ..params(6, hz) };
+            render_target(&gpu, renderer, &p, wgpu::TextureFormat::Rgba8Unorm, (w, h), (w, h), 1.0)
+        };
+        let simple = shot(Realism::Realistic, TreeShape::Simple, &mut renderer);
+        let natural = shot(Realism::Realistic, TreeShape::Natural, &mut renderer);
+        let changed = simple
+            .chunks_exact(4)
+            .zip(natural.chunks_exact(4))
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+            .count();
+        eprintln!("{hz:?}: {changed} pixels differ by more than 8 between simple and natural");
+        // Pines has few trees at this size (about 350 pixels); forest has about 2300.
+        assert!(changed >= 200, "{hz:?}: natural trees look like simple ones ({changed})");
+
+        let eff_simple = shot(Realism::Efficient, TreeShape::Simple, &mut renderer);
+        let eff_natural = shot(Realism::Efficient, TreeShape::Natural, &mut renderer);
+        assert!(eff_simple == eff_natural, "{hz:?}: Efficient must ignore tree_shape");
+    }
+}
+
+/// Every horizon style draws with either tree shape, deterministically, and
+/// not as a blank frame.
+#[test]
+fn every_horizon_renders_with_either_tree_shape() {
+    use aursavr::scene::{Realism, TreeShape};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    for hz in Horizon::ALL {
+        for tree_shape in TreeShape::ALL {
+            let p = SceneParams { realism: Realism::Realistic, tree_shape, ..params(3, hz) };
+            let a = render(&gpu, &mut renderer, &p);
+            let b = render(&gpu, &mut renderer, &p);
+            assert!(a == b, "{hz:?} {tree_shape:?}: not deterministic");
+            let lumas: Vec<u32> = a.chunks_exact(4).map(luma).collect();
+            let (lo, hi) = (lumas.iter().min().unwrap(), lumas.iter().max().unwrap());
+            assert!(hi > lo, "{hz:?} {tree_shape:?}: blank frame");
+        }
+    }
+}
+
+/// Render the land of `hz` (no stars) at `w` x `h` with the given look.
+fn lit(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    hz: Horizon,
+    realism: aursavr::scene::Realism,
+    tree_light: aursavr::scene::TreeLight,
+    (w, h): (u32, u32),
+) -> Vec<u8> {
+    let p = SceneParams { realism, tree_light, star_density: 0.0, ..params(6, hz) };
+    render_target(gpu, renderer, &p, wgpu::TextureFormat::Rgba8Unorm, (w, h), (w, h), 1.0)
+}
+
+fn changed_pixels(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
+        .count()
+}
+
+/// The aurora's light on the land stays in the land's band, shows in the
+/// Realistic look only, and grows with the level.
+#[test]
+fn tree_light_changes_only_the_land_band_and_only_in_realistic() {
+    use aursavr::scene::{Realism, TreeLight};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let (w, h) = (640u32, 360u32);
+    for hz in [Horizon::Forest, Horizon::Pines] {
+        let mut shot = |realism, light| lit(&gpu, &mut renderer, hz, realism, light, (w, h));
+        let off = shot(Realism::Realistic, TreeLight::Off);
+        let soft = shot(Realism::Realistic, TreeLight::Soft);
+        let rich = shot(Realism::Realistic, TreeLight::Rich);
+
+        // The sky (the top 60% of the rows) is not touched.
+        let sky = (h * 6 / 10) as usize * (w * 4) as usize;
+        assert!(off[..sky] == rich[..sky], "{hz:?}: light leaks into the sky");
+
+        let (n_soft, n_rich) = (changed_pixels(&off, &soft), changed_pixels(&off, &rich));
+        eprintln!("{hz:?}: {n_soft} pixels lit by soft, {n_rich} by rich");
+        assert!(n_soft >= 300, "{hz:?}: soft light changes almost nothing ({n_soft})");
+        assert!(n_rich > n_soft, "{hz:?}: rich is no wider than soft ({n_rich} <= {n_soft})");
+
+        let eff_off = shot(Realism::Efficient, TreeLight::Off);
+        let eff_rich = shot(Realism::Efficient, TreeLight::Rich);
+        assert!(eff_off == eff_rich, "{hz:?}: Efficient must ignore tree_light");
+    }
+}
+
+/// The rim's and the mist's sizes are fractions of the picture, so twice the
+/// picture has about four times the lit pixels.
+#[test]
+fn tree_light_scales_with_the_picture() {
+    use aursavr::scene::{Realism, TreeLight};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let count = |size, renderer: &mut Renderer| {
+        let off = lit(&gpu, renderer, Horizon::Forest, Realism::Realistic, TreeLight::Off, size);
+        let on = lit(&gpu, renderer, Horizon::Forest, Realism::Realistic, TreeLight::Rich, size);
+        changed_pixels(&off, &on) as f64
+    };
+    let ratio = count((1280, 720), &mut renderer) / count((640, 360), &mut renderer);
+    eprintln!("lit pixels, 720p over 360p: {ratio:.2}");
+    assert!((3.0..=5.0).contains(&ratio), "the lit area does not scale with the picture ({ratio:.2})");
+}
+
+/// The land's rows of a picture (below the top 60%, which is above every
+/// landscape).
+fn land_rows(px: &[u8], (w, h): (u32, u32)) -> &[u8] {
+    &px[(h * 6 / 10) as usize * (w * 4) as usize..]
+}
+
+/// The nearest ground holds still: it does not follow the pan, so it cannot
+/// shimmer as it creeps. Only `near_from` places it. (The camera's drift is
+/// not tested here: it also moves the aurora in the land's rows, which hides
+/// what the land did.)
+#[test]
+fn near_layer_ignores_the_pan() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in [Horizon::Forest, Horizon::Pines] {
+        let base = SceneParams { star_density: 0.0, ..params(6, hz) };
+        let mut shot = |p: SceneParams| {
+            render_target(&gpu, &mut renderer, &p, wgpu::TextureFormat::Rgba8Unorm, size, size, 1.0)
+        };
+        let still = shot(base);
+        let panned = shot(SceneParams { pan: 0.4, ..base });
+        let moved = shot(SceneParams { near_from: 4.0, ..base });
+        let n = |a: &Vec<u8>, b: &Vec<u8>| changed_pixels(land_rows(a, size), land_rows(b, size));
+        let (n_pan, n_near) = (n(&still, &panned), n(&still, &moved));
+        eprintln!("{hz:?}: pan {n_pan}, near_from {n_near} land pixels changed");
+        assert!(n_near > 0, "{hz:?}: near_from leaves the land alone");
+        assert!(n_pan * 2 < n_near, "{hz:?}: the near layer follows the pan ({n_pan} vs {n_near})");
+    }
+}
+
+/// `near_from` places the land and nothing else, deterministically.
+#[test]
+fn near_from_moves_only_the_land() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let sky = (size.1 * 6 / 10) as usize * (size.0 * 4) as usize;
+    for hz in Horizon::ALL {
+        let base = SceneParams { star_density: 0.0, ..params(4, hz) };
+        let mut shot = |near_from| {
+            let p = SceneParams { near_from, ..base };
+            render_target(&gpu, &mut renderer, &p, wgpu::TextureFormat::Rgba8Unorm, size, size, 1.0)
+        };
+        let (a, b) = (shot(0.0), shot(4.0));
+        assert!(a[..sky] == b[..sky], "{hz:?}: near_from changed the sky");
+        assert!(a[sky..] != b[sky..], "{hz:?}: near_from left the land alone");
+        assert!(b == shot(4.0), "{hz:?}: not deterministic");
+    }
+}
+
+/// Render `hz` in `realism` with the near land on `from`, fading to `to`.
+fn fading(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    hz: Horizon,
+    realism: aursavr::scene::Realism,
+    (near_from, near_to, near_fade): (f32, f32, f32),
+    size: (u32, u32),
+) -> Vec<u8> {
+    let p = SceneParams { realism, near_from, near_to, near_fade, star_density: 0.0, ..params(6, hz) };
+    render_target(gpu, renderer, &p, wgpu::TextureFormat::Rgba8Unorm, size, size, 1.0)
+}
+
+/// While the fade is 0 the second stretch is not drawn at all.
+#[test]
+fn fade_zero_ignores_the_second_stretch() {
+    use aursavr::scene::Realism;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    for realism in [Realism::Efficient, Realism::Realistic] {
+        for hz in Horizon::ALL {
+            let mut shot = |to| fading(&gpu, &mut renderer, hz, realism, (0.0, to, 0.0), (640, 360));
+            assert!(shot(0.0) == shot(5.0), "{realism:?} {hz:?}: a held land drew the next stretch");
+        }
+    }
+}
+
+/// A finished fade is the next stretch, held.
+#[test]
+fn a_full_fade_is_the_next_stretch() {
+    use aursavr::scene::Realism;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    for realism in [Realism::Efficient, Realism::Realistic] {
+        for hz in Horizon::ALL {
+            let mut shot = |near| fading(&gpu, &mut renderer, hz, realism, near, (640, 360));
+            let (done, held) = (shot((0.0, 5.0, 1.0)), shot((5.0, 5.0, 0.0)));
+            let n = changed_pixels(&done, &held);
+            assert_eq!(n, 0, "{realism:?} {hz:?}: a full fade differs from the held stretch");
+        }
+    }
+}
+
+/// Half way through a fade every pixel is a mix of the two ends (so the near
+/// trees fade rather than slide or grow), and only the land changes.
+#[test]
+fn a_half_fade_lies_between_the_ends() {
+    use aursavr::scene::Realism;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let sky = (size.1 * 6 / 10) as usize * (size.0 * 4) as usize;
+    for realism in [Realism::Efficient, Realism::Realistic] {
+        for hz in Horizon::ALL {
+            let mut shot = |near| fading(&gpu, &mut renderer, hz, realism, near, size);
+            let (start, mid, end) = (shot((0.0, 5.0, 0.0)), shot((0.0, 5.0, 0.5)), shot((0.0, 5.0, 1.0)));
+            assert!(start[..sky] == mid[..sky] && mid[..sky] == end[..sky], "{realism:?} {hz:?}: sky");
+            for (i, m) in mid.iter().enumerate() {
+                let (lo, hi) = (i32::from(start[i].min(end[i])), i32::from(start[i].max(end[i])));
+                let m = i32::from(*m);
+                assert!(
+                    m + 2 >= lo && m <= hi + 2,
+                    "{realism:?} {hz:?}: byte {i} is {m}, outside {lo}..{hi}"
+                );
+            }
+            let (a, b) = (changed_pixels(&start, &mid), changed_pixels(&mid, &end));
+            eprintln!("{realism:?} {hz:?}: half fade differs from the ends in {a} and {b} pixels");
+            assert!(a >= 100 && b >= 100, "{realism:?} {hz:?}: the half fade is not a mix ({a}, {b})");
+        }
+    }
+}
+
+/// A fade renders on every horizon in both looks, deterministically, and not
+/// as a blank frame (the lake keeps its reflection in the same texture).
+#[test]
+fn a_fade_renders_on_every_horizon_deterministically() {
+    use aursavr::scene::Realism;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    for realism in [Realism::Efficient, Realism::Realistic] {
+        for hz in Horizon::ALL {
+            let mut shot = || fading(&gpu, &mut renderer, hz, realism, (0.0, 5.0, 0.5), (256, 144));
+            let a = shot();
+            assert!(a == shot(), "{realism:?} {hz:?}: not deterministic");
+            let lumas: Vec<u32> = a.chunks_exact(4).map(luma).collect();
+            let (lo, hi) = (lumas.iter().min().unwrap(), lumas.iter().max().unwrap());
+            assert!(hi > lo, "{realism:?} {hz:?}: blank frame");
+        }
+    }
+}
+
+/// The picture must not step when a fade starts or ends. The rim of aurora
+/// light under the near trees is wider than the 4-pixel outline ramp only on a
+/// big enough picture, so this is tested at 1280x720 (the small pictures of
+/// the other fade tests never exercise it).
+#[test]
+fn a_fade_starts_and_ends_without_a_step_in_the_rim_light() {
+    use aursavr::scene::Realism;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    for hz in [Horizon::Pines, Horizon::Forest, Horizon::Lake] {
+        let mut shot = |near| fading(&gpu, &mut renderer, hz, Realism::Realistic, near, size);
+        let held = shot((0.0, 5.0, 0.0));
+        let barely = shot((0.0, 5.0, 0.001));
+        let next = shot((5.0, 5.0, 0.0));
+        let nearly = shot((0.0, 5.0, 0.999));
+        let (start, end) = (changed_pixels(&held, &barely), changed_pixels(&next, &nearly));
+        eprintln!("{hz:?}: {start} pixels step as a fade starts, {end} as it ends");
+        assert_eq!(start, 0, "{hz:?}: the picture steps as a fade starts");
+        assert_eq!(end, 0, "{hz:?}: the picture steps as a fade ends");
+    }
+}

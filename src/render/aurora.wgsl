@@ -1,0 +1,1382 @@
+// Aurora over a starfield with a landscape along the horizon.
+//
+// Pass 1 (fs_columns) computes everything about the sky that depends only on
+// the column (curtain folds, lower edges and patches; the realistic mode keeps
+// where its islands can be seen) once per offscreen column, into a small float
+// texture, along with how high the land reaches there (row 2); the same pass
+// works out the land's heights once per column of the target itself (rows 4
+// and 5, see fs_columns). Pass 2 (fs_aurora) draws the sky into a
+// reduced-resolution offscreen texture, reading the sky's columns and storing
+// gamma-encoded colour. Pass 3 upscales that to the target with linear filtering (fs_blit / fs_blit_srgb,
+// over the sky's part of the picture) and draws the land over it at the
+// target's own resolution (fs_land_blit / fs_land_blit_srgb, over a band along
+// the horizon), so the foreground stays crisp however small the sky is
+// rendered. They are separate draws so the big upscale stays a plain texture
+// read.
+//
+// Everything is a pure function of the uniforms and the pixel position:
+// integer hashes, no random textures, so output is deterministic.
+
+// One of the realistic mode's islands, packed (see `Island`, and
+// src/render/islands.rs, which works them out once per frame).
+struct IslandData {
+    place: vec4<f32>,   // b.xy, rot.xy
+    shape: vec4<f32>,   // k, m, len, wid
+    look: vec4<f32>,    // lum, amp, phase, rays
+    more: vec4<f32>,    // drift, lilt.xy, unused
+};
+
+struct Uniforms {
+    pal0: vec4<f32>,      // lower fringe colour
+    pal1: vec4<f32>,      // main curtain colour
+    pal2: vec4<f32>,      // upper fringe colour
+    res: vec2<f32>,       // offscreen size in pixels
+    camera: vec2<f32>,    // pan offset in screen heights
+    time: f32,
+    brightness: f32,
+    intensity: f32,
+    star_density: f32,
+    seed: u32,
+    horizon: u32,         // 0 hills, 1 mountains, 2 snowfield, 3 forest, 4 lake
+    realism: u32,        // 0 efficient, 1 realistic (spike)
+    dance: u32,          // realistic only: 0 calm, 1 rolling, 2 substorm
+    pan: f32,            // travel along the landscape (see land_x)
+    detail: u32,         // realistic only: 0 light, 1 standard, 2 rich
+    tree_shape: u32,     // realistic only: 0 simple, 1 natural
+    tree_light: u32,     // realistic only: 0 off, 1 soft, 2 rich
+    near_from: f32,      // the near land's stretch of ground (see land_x)
+    near_to: f32,        // the stretch it is fading to
+    near_fade: f32,      // 0 holding on near_from .. 1 arrived at near_to
+    islands: array<IslandData, 5>, // realistic only (see load_island)
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>, // (0,0) top-left, (1,1) bottom-right
+};
+
+// One triangle that covers the whole viewport.
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) i: u32) -> VsOut {
+    let x = f32(i32(i & 1u) * 4 - 1);
+    let y = f32(i32(i >> 1u) * 4 - 1);
+    var out: VsOut;
+    out.pos = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+    return out;
+}
+
+// ---- hashing and noise -------------------------------------------------
+
+// Hash of an integer lattice point (plus a salt), in [0, 1).
+// One multiply-xorshift round: noise is evaluated ~90 times per pixel, so
+// this is the hottest code in the shader.
+fn hash2(p: vec2<i32>, salt: u32) -> f32 {
+    var h = bitcast<u32>(p.x) * 0x27d4eb2du ^ bitcast<u32>(p.y) * 0x165667b1u;
+    h += salt * 0x9E3779B9u + u.seed * 0x85EBCA6Bu;
+    h ^= h >> 15u;
+    h *= 0x2c1b3c6du;
+    h ^= h >> 13u;
+    return f32(h >> 8u) / 16777216.0;
+}
+
+fn vnoise(p: vec2<f32>, salt: u32) -> f32 {
+    let fl = floor(p);
+    let i = vec2<i32>(fl);
+    let f = p - fl;
+    let w = f * f * (3.0 - 2.0 * f);
+    let a = hash2(i, salt);
+    let b = hash2(i + vec2<i32>(1, 0), salt);
+    let c = hash2(i + vec2<i32>(0, 1), salt);
+    let d = hash2(i + vec2<i32>(1, 1), salt);
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+// Fractal value noise; `octaves` is at most 4 everywhere in this file.
+fn fbm(p: vec2<f32>, octaves: i32, salt: u32) -> f32 {
+    var sum = 0.0;
+    var amp = 0.5;
+    var norm = 0.0;
+    var q = p;
+    for (var o = 0; o < octaves; o++) {
+        sum += amp * vnoise(q, salt + u32(o) * 101u);
+        norm += amp;
+        amp *= 0.5;
+        q = q * 2.03 + vec2<f32>(17.1, 9.7);
+    }
+    return sum / norm;
+}
+
+// ---- scene pieces ------------------------------------------------------
+
+// The per-column part of one aurora curtain at horizontal position `x`
+// (screen heights): (folded x, lower edge height, patch strength).
+fn curtain_column(x: f32, base: f32, salt: u32) -> vec3<f32> {
+    let t = u.time;
+    let wav = 0.35 + 0.65 * u.intensity;
+
+    // Fold the curtain sideways so rays bunch and spread along it.
+    let fold = vnoise(vec2<f32>(x * 0.6, t * 0.03), salt) - 0.5;
+    let xw = x + fold * 0.9 * wav;
+
+    // Lower edge: a slow, large wave across the sky.
+    let edge = base + (fbm(vec2<f32>(xw * 1.6, t * 0.05), 2, salt + 7u) - 0.5) * 0.55 * wav;
+
+    // Curtains come in separate ribbons with dark gaps between them.
+    let pn = vnoise(vec2<f32>(xw * 0.9 - t * 0.02, 3.0), salt + 29u);
+    let patches = 0.03 + 0.97 * smoothstep(0.2, 0.85, pn) * smoothstep(0.2, 0.85, pn);
+    return vec3<f32>(xw, edge, patches);
+}
+
+// One aurora curtain at height `y` (screen heights, up from the bottom), in
+// the column described by `column` (from `curtain_column`). Returns colour
+// (linear, unclamped).
+fn curtain(y: f32, column: vec3<f32>, height: f32, gain: f32, ray_octaves: i32, salt: u32) -> vec3<f32> {
+    let t = u.time;
+    let xw = column.x;
+    let d = y - column.y;
+    let patches = column.z;
+    // Below the lower edge the curtain is exactly zero (`lower` is 0), so
+    // skip the costly rays there.
+    if (d <= -0.02) {
+        return vec3<f32>(0.0);
+    }
+
+    // Sharp lower edge, soft fade upward.
+    let lower = smoothstep(-0.02, 0.01, d);
+    let upper = exp(-max(d, 0.0) / height);
+    let profile = lower * upper;
+
+    // Vertical rays: noise stretched tall, drifting slowly sideways.
+    let r = fbm(vec2<f32>(xw * 26.0 + t * 0.12, d * 0.7 - t * 0.04), ray_octaves, salt + 13u);
+    let rays = 0.15 + 2.6 * r * r * r;
+
+    let a = profile * rays * patches * gain;
+
+    // Colour by height above the lower edge: thin fringe, body, upper fringe.
+    // The lower fringe shows only where rays are bright, so it does not
+    // read as a drawn outline along dim stretches of the curtain.
+    let fringe = (1.0 - smoothstep(-0.01, 0.012, d)) * clamp(rays * patches * 1.4, 0.0, 1.0);
+    var col = mix(u.pal1.rgb, u.pal0.rgb, fringe);
+    col = mix(col, u.pal2.rgb, smoothstep(height * 0.5, height * 1.6, d));
+    return col * a;
+}
+
+fn stars(p: vec2<f32>) -> f32 {
+    let scale = 90.0;
+    let q = p * scale;
+    let cell = vec2<i32>(floor(q));
+    let h = hash2(cell, 5003u);
+    if (h > u.star_density * 0.22) {
+        return 0.0;
+    }
+    let jitter = vec2<f32>(hash2(cell, 5011u), hash2(cell, 5021u)) * 0.7 + 0.15;
+    let offs = (fract(q) - jitter) * u.res.y / scale; // in pixels
+    let size = 0.32 + 0.36 * hash2(cell, 5039u);
+    let mag = pow(hash2(cell, 5051u), 4.0);
+    let tw = 0.75 + 0.25 * sin(u.time * (1.0 + 2.5 * h) + h * 40.0);
+    return exp(-dot(offs, offs) / (size * size)) * (0.04 + 0.6 * mag) * tw;
+}
+
+// ---- land ----------------------------------------------------------------
+//
+// The land is up to three overlapping ridges, each a height per column
+// (screen heights): layer 0 the farthest and palest, 2 the nearest and
+// darkest. Both render modes draw the same land. `u.horizon` picks the
+// landscape: 0 hills and trees, 1 mountain ridges, 2 snowfield, 3 forest
+// edge, 4 lake shore.
+
+// Conifers standing on `ground`: spires, each with its own height, width,
+// lean and drooping tiers. Most cells of width `w` are empty: `lone` is the
+// chance of a tree out in the open, and now and then a few gather in a stand.
+// `slim` scales every tree's width.
+fn tree_line(x: f32, w: f32, ground: f32, hmin: f32, hrange: f32, lone: f32, slim: f32, salt: u32) -> f32 {
+    let col = floor(x / w);
+    var top = ground;
+    // Only the Realistic look, and only if asked, draws natural trees.
+    let natural = u.realism == 1u && u.tree_shape == 1u;
+    for (var k = -2; k <= 2; k++) {
+        let c = col + f32(k);
+        let ci = vec2<i32>(i32(c), 79);
+        let stand = smoothstep(0.58, 0.72, vnoise(vec2<f32>(c * 0.09, 2.5), salt + 6u));
+        if (hash2(ci, salt) > mix(lone, max(lone, 0.75), stand)) {
+            continue;
+        }
+        let hr = hash2(ci, salt + 1u);
+        let th = hmin + hrange * hr * hr;
+        let cx = (c + 0.5 + 0.9 * (hash2(ci, salt + 2u) - 0.5)) * w;
+        let lean = 0.7 + 0.6 * hash2(ci, salt + 5u);
+        // Natural trees come in kinds: narrow spruce, fir, broad, and now and
+        // then a thin bare snag.
+        let kind = hash2(ci, salt + 8u);
+        let kind_width = select(select(1.4, 1.1, kind < 0.8), 0.8, kind < 0.3);
+        let snag = kind > 0.94;
+        let wk = select(1.0, kind_width * select(1.0, 0.45, snag), natural);
+        let hw = th * (0.17 + 0.17 * hash2(ci, salt + 3u)) * select(lean, 2.0 - lean, x > cx) * slim * wk;
+        let dx = abs(x - cx) / hw;
+        var shape: f32;
+        if (natural) {
+            shape = natural_tree(dx, ci, salt, kind, snag, x > cx);
+        } else {
+            // Branch tiers: deep at the skirt, vanishing toward the tip.
+            let tiers = 1.0 - 0.3 * dx * fract((1.0 - dx) * (4.0 + 4.0 * hash2(ci, salt + 4u)));
+            shape = max(1.0 - dx * tiers, 0.0);
+        }
+        let tree = ground + th * shape;
+        top = max(top, select(top, tree, dx < 1.0));
+    }
+    // Ragged outlines, on the trees only.
+    let rough = vnoise(vec2<f32>(x * 260.0, 0.5), salt + 7u) - 0.5;
+    return top + rough * select(0.006, 0.008, natural) * smoothstep(0.0, 0.008, top - ground);
+}
+
+// A natural conifer's height (0..1 of the tree's own) at `dx`, its distance
+// from the trunk in half widths (0 trunk, 1 skirt). Its body tapers by kind
+// (narrow spruce are the most slender, broad firs the fullest), and the boughs
+// are a sawtooth in height: each tier rises up and in from a drooping tip, so
+// the outline steps down at every tier's end, the tiers evenly spaced up the
+// tree but each with its own droop. A snag has few, deep tiers.
+fn natural_tree(dx: f32, ci: vec2<i32>, salt: u32, kind: f32, snag: bool, right: bool) -> f32 {
+    let tiers = select(4.0 + floor(3.0 * hash2(ci, salt + 4u)), 3.0, snag);
+    let taper = select(select(0.95, 1.05, kind < 0.8), 1.25, kind < 0.3);
+    let v = pow(max(1.0 - dx, 0.0), taper);
+    // Each side has its own tier phase and droops, so no tree is symmetric.
+    let side = select(0, 1, right);
+    let s = v * tiers + 0.4 * hash2(vec2<i32>(ci.x, ci.y + side), salt + 10u);
+    let i = floor(s);
+    let droop = select(0.9, 1.2, snag) * (0.35 + 1.1 * hash2(vec2<i32>(ci.x * 16 + i32(i), ci.y + side), salt + 9u)) / tiers;
+    return max(v - droop * (1.0 - (s - i)), 0.0);
+}
+
+// The lake's surface (screen heights): everything below it that the near
+// bank does not cover is water.
+const WATER: f32 = 0.17;
+
+// Which side the forest and the lake's near bank stand on: -1 left, 1 right.
+fn land_side() -> f32 {
+    return select(-1.0, 1.0, hash2(vec2<i32>(5, 91), 7700u) < 0.5);
+}
+
+// How far to that side the ground at x is: about x itself across the screen
+// when nothing has moved, and swinging back the other way further along
+// (every 1.8 screen heights, a 16:9 screen's width), so that however far
+// the view has panned it holds both a stand and a clearing.
+fn sideways(x: f32) -> f32 {
+    return land_side() * sin(1.75 * x);
+}
+
+// Height of land layer `layer` (0 far, 1 middle, 2 near) at horizontal
+// position x; 0 where the horizon style has no such layer.
+// SAFETY NET: horizon_top() (below) must stay above the highest value this
+// can return, or the top of the land is cut off. With hash2, vnoise and fbm
+// all in [0, 1), and tree_line adding at most hmin + hrange + 0.003, the
+// maxima are:
+//   hills:     far 0.26, middle 0.20 + trees 0.035 = 0.235,
+//              near 0.16 + trees 0.108 = 0.268;
+//   mountains: far 0.07 + 0.19 = 0.26, middle 0.06 + 0.22 = 0.28,
+//              near 0.065 + trees 0.031 = 0.096;
+//   snowfield: far 0.20, middle 0.092 + trees 0.043 = 0.135, near 0.076;
+//   forest:    far 0.17, middle 0.11 + trees 0.033 = 0.143,
+//              near 0.05 + trees 0.283 = 0.333 (needs FOREST_TOP);
+//   lake:      far 0.27, middle 0.194 + trees 0.025 = 0.219,
+//              near 0.097 + trees 0.103 = 0.20.
+// Raise HORIZON_TOP or FOREST_TOP if you raise any of these.
+fn land_height(x: f32, layer: i32) -> f32 {
+    if (u.horizon == 4u) {
+        // Lake shore: hills beyond the far shore, the far shore's low
+        // wooded bank, and the near bank rising to one side.
+        if (layer == 0) {
+            return 0.2 + 0.07 * fbm(vec2<f32>(x * 0.9 + 3.0, 9.5), 2, 7501u);
+        }
+        if (layer == 1) {
+            let bank = 0.176 + 0.018 * fbm(vec2<f32>(x * 1.3 + 5.0, 4.5), 2, 7511u);
+            return tree_line(x + 7.0, 0.006, bank, 0.006, 0.016, 0.7, 1.0, 7521u);
+        }
+        let rise = smoothstep(0.3, 1.2, sideways(x) + 0.4 * fbm(vec2<f32>(x * 1.1, 2.5), 2, 7531u));
+        let bank = 0.008 + 0.014 * fbm(vec2<f32>(x * 2.7, 1.5), 2, 7533u) + 0.075 * rise;
+        return tree_line(x, 0.02, bank, 0.03, 0.07, 0.02 + 0.33 * rise, 1.0, 7541u);
+    }
+    if (u.horizon == 3u) {
+        // Forest edge: low hills, a distant unbroken treeline, and tall
+        // conifers crowding in from one side.
+        if (layer == 0) {
+            return 0.08 + 0.09 * fbm(vec2<f32>(x * 1.0 + 13.0, 9.5), 2, 7601u);
+        }
+        if (layer == 1) {
+            let ridge = 0.055 + 0.055 * fbm(vec2<f32>(x * 1.4 + 9.0, 4.5), 2, 7611u);
+            return tree_line(x + 5.0, 0.007, ridge, 0.01, 0.02, 0.8, 1.0, 7621u);
+        }
+        let ground = 0.015 + 0.035 * fbm(vec2<f32>(x * 1.9, 1.5), 2, 7631u);
+        let dense = smoothstep(-0.15, 0.75, sideways(x) + 0.6 * (vnoise(vec2<f32>(x * 1.3, 8.5), 7633u) - 0.5));
+        return tree_line(x, 0.04, ground, 0.04 + 0.1 * dense, 0.05 + 0.09 * dense, mix(0.07, 0.92, dense), 0.55, 7641u);
+    }
+    if (u.horizon == 2u) {
+        // Snowfield: pale fells, a dark band of scattered trees at the far
+        // edge of the plain, and the open snow in front.
+        if (layer == 0) {
+            return 0.07 + 0.13 * fbm(vec2<f32>(x * 1.1 + 21.0, 9.5), 2, 7411u);
+        }
+        if (layer == 1) {
+            let edge = 0.07 + 0.006 * sin(x * 2.1) + 0.004 * sin(x * 5.3 + 1.0)
+                + 0.012 * fbm(vec2<f32>(x * 1.5, 6.5), 2, 7401u);
+            return tree_line(x + 3.0, 0.011, edge, 0.012, 0.028, 0.3, 1.0, 7421u);
+        }
+        return 0.035 + 0.006 * sin(x * 1.3 + 0.7) + 0.035 * fbm(vec2<f32>(x * 1.3, 3.5), 2, 7431u);
+    }
+    if (u.horizon == 1u) {
+        // Mountains: two ranges of peaks, the far one in haze, and low
+        // foothills with a few trees.
+        if (layer == 0) {
+            let n = fbm(vec2<f32>(x * 0.75 + 7.7, 9.5), 3, 7101u);
+            let ridge = 1.0 - abs(n * 2.0 - 1.0);
+            return 0.07 + 0.19 * ridge * sqrt(ridge);
+        }
+        if (layer == 1) {
+            let n = fbm(vec2<f32>(x * 1.3, 0.5), 4, 7001u);
+            let ridge = 1.0 - abs(n * 2.0 - 1.0);
+            return 0.06 + 0.22 * ridge * ridge;
+        }
+        let hill = 0.025 + 0.04 * fbm(vec2<f32>(x * 0.8, 1.5), 2, 7003u);
+        return tree_line(x, 0.012, hill, 0.01, 0.018, 0.06, 1.0, 7013u);
+    }
+    // Hills: three rolling ridges with a scattering of conifers, small on
+    // the middle ridge and larger on the near one.
+    if (layer == 0) {
+        return 0.12 + 0.14 * fbm(vec2<f32>(x * 1.2 + 31.0, 9.5), 2, 7101u);
+    }
+    if (layer == 1) {
+        let ridge = 0.07 + 0.13 * fbm(vec2<f32>(x * 1.7 + 17.0, 4.5), 2, 7311u);
+        return tree_line(x + 11.0, 0.009, ridge, 0.01, 0.022, 0.1, 1.0, 7301u);
+    }
+    let n = fbm(vec2<f32>(x * 2.3 + 2.0, 1.5), 2, 7003u);
+    let ridge = 0.02 + 0.14 * n * n;
+    return tree_line(x, 0.018, ridge, 0.03, 0.075, 0.12, 1.0, 7203u);
+}
+
+// How strongly the aurora lights the land: 0 unless the Realistic look asks
+// for it (tree_light), then 1 for soft and 1.8 for rich.
+fn light_gain() -> f32 {
+    return select(0.0, select(1.0, 1.8, u.tree_light == 2u), u.realism == 1u && u.tree_light > 0u);
+}
+
+// The width, in screen heights, of the rim of aurora light along the near
+// trees' outline, and how much of it there is at `d` below the outline.
+fn rim_width() -> f32 {
+    return 0.009 * select(1.0, 1.5, u.tree_light == 2u);
+}
+
+fn rim_weight(d: f32) -> f32 {
+    let t = 1.0 - clamp(d / rim_width(), 0.0, 1.0);
+    return t * t;
+}
+
+// The light (linear, added to the near land's colour) at full rim weight:
+// the aurora's own colour.
+fn rim_light() -> vec3<f32> {
+    return u.pal1.rgb * (0.055 * light_gain() * u.brightness);
+}
+
+// Colour of land layer `layer` at screen height y: the horizon sky's colour
+// `sky_h`, darker the nearer the layer, plus a little of the aurora's light
+// `glow`, shading gently darker down the screen. Never pure black.
+fn land_tone(layer: i32, y: f32, sky_h: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
+    let shade = 0.6 + 0.4 * smoothstep(0.0, 0.2, y);
+    // Mist pools low down on the far and middle layers, toward the haze's
+    // colour (see light_gain).
+    let mist = sky_h * (0.6 * light_gain() * (1.0 - smoothstep(0.0, 0.07, y)) * f32(layer < 2));
+    if (u.horizon == 2u && layer != 1) {
+        // Snow: paler than the sky, and it takes the aurora's colour.
+        let k = select(2.3, 1.5, layer == 0);
+        let drift = 0.45 + 0.55 * smoothstep(0.0, 0.1, y);
+        return (sky_h * vec3<f32>(1.15, 1.05, 0.9) + glow * 1.3) * (k * select(drift, shade, layer == 0)) + mist;
+    }
+    let k = select(select(0.17, 0.36, layer == 1), 0.62, layer == 0);
+    return (sky_h + glow) * (k * shade) + mist;
+}
+
+// The lake at screen height y (below WATER): a blurred mirror of the sky,
+// of the aurora above this column (`refl`) and of the far shore.
+fn water_tone(y: f32, tops: vec3<f32>, sky_h: vec3<f32>, glow: vec3<f32>, refl: vec3<f32>, px: f32) -> vec3<f32> {
+    let depth = WATER - y;
+    let ym = WATER + depth;
+    // Ripples smear the mirror more the nearer the water is.
+    let blur = px + 0.12 * depth;
+    var c = (sky_h + glow) * 0.85 + refl * (0.35 + 0.65 * smoothstep(0.0, 0.07, depth));
+    c = mix(c, land_tone(0, ym, sky_h, glow) * 0.85, 1.0 - smoothstep(tops.x - blur, tops.x + blur, ym));
+    c = mix(c, land_tone(1, ym, sky_h, glow) * 0.85, 1.0 - smoothstep(tops.y - blur, tops.y + blur, ym));
+    return c * (0.75 + 0.25 * smoothstep(0.0, WATER, y));
+}
+
+// Draw the land over sky colour `c`. `tops` are the layers' heights in this
+// column (far, middle, near) and `ws` how soft each one's edge is (half the
+// width of its anti-aliasing ramp, at least one pixel `px`); `refl` is the
+// aurora's mean colour above this column, which only the lake uses, and `lit` the
+// light added to the near land here (its rim).
+fn land_over(c_in: vec3<f32>, y: f32, tops: vec3<f32>, ws: vec3<f32>, sky_h: vec3<f32>, glow: vec3<f32>, refl: vec3<f32>, px: f32, lit: vec3<f32>) -> vec3<f32> {
+    var c = mix(c_in, land_tone(0, y, sky_h, glow), 1.0 - smoothstep(tops.x - ws.x, tops.x + ws.x, y));
+    c = mix(c, land_tone(1, y, sky_h, glow), 1.0 - smoothstep(tops.y - ws.y, tops.y + ws.y, y));
+    if (u.horizon == 4u && y < WATER + px) {
+        c = mix(c, water_tone(y, tops, sky_h, glow, refl, px), 1.0 - smoothstep(WATER - px, WATER + px, y));
+    }
+    return mix(c, land_tone(2, y, sky_h, glow) + lit, 1.0 - smoothstep(tops.z - ws.z, tops.z + ws.z, y));
+}
+
+// Tone map, encode for 8-bit storage and dither against banding.
+fn finish(c_in: vec3<f32>, pos: vec2<f32>) -> vec4<f32> {
+    var c = vec3<f32>(1.0) - exp(-c_in * 1.2);
+    c = pow(c, vec3<f32>(1.0 / 2.2));
+    let dither = (hash2(vec2<i32>(pos), 9001u) - 0.5) / 255.0;
+    return vec4<f32>(c + dither, 1.0);
+}
+
+// No land reaches this high (screen heights): outside the forest the highest
+// is the mountains' main range at 0.28, and the forest's tallest tree stands
+// at 0.333 (see land_height). Above it the land blend is skipped, which
+// leaves the result unchanged. Both MUST stay above every maximum listed
+// there: a lower value would cut the tops off the land.
+const HORIZON_TOP: f32 = 0.3;
+const FOREST_TOP: f32 = 0.35;
+
+fn horizon_top() -> f32 {
+    return select(HORIZON_TOP, FOREST_TOP, u.horizon == 3u);
+}
+
+// The efficient mode's sky colour at the horizon, and how strongly the
+// aurora's body colour lights its haze and land.
+const SKY_LOW: vec3<f32> = vec3<f32>(0.0035, 0.006, 0.013);
+const GLOW: f32 = 0.004;
+
+// Screen position in screen heights: x centred, y up from the bottom.
+fn screen_pos(uv: vec2<f32>) -> vec2<f32> {
+    let aspect = u.res.x / u.res.y;
+    return vec2<f32>((uv.x - 0.5) * aspect, 1.0 - uv.y);
+}
+
+// The sky moves with the camera; a slight zoom follows camera.y.
+fn sky_pos(p: vec2<f32>) -> vec2<f32> {
+    let zoom = 1.0 - 0.04 * u.camera.y;
+    return vec2<f32>(p.x * zoom + u.camera.x, p.y * zoom + u.camera.y * 0.3);
+}
+
+// Where screen column p.x falls on land layer `layer` (0 far, 1 middle,
+// 2 near). The far and middle layers' parallax is smaller than the sky's, and
+// as the viewpoint travels (u.pan) the far layer slides by 0.22 of that and the
+// middle one by half, so the layers move against each other and the sky. The
+// near layer does not move at all (a slow creep makes its thin treetops
+// shimmer): it stands on the stretch of ground u.near_from, and now and then
+// fades to another (see u.near_to). Only the columns pass calls this: it costs
+// the scene pass nothing.
+fn land_x(p: vec2<f32>, layer: i32) -> f32 {
+    if (layer == 2) {
+        return p.x + u.near_from;
+    }
+    let depth = select(0.5, 0.22, layer == 0);
+    return p.x + u.camera.x * 0.35 + u.pan * depth;
+}
+
+// Where screen column p.x falls on the stretch the near layer is fading to.
+fn near_x_to(p: vec2<f32>) -> f32 {
+    return p.x + u.near_to;
+}
+
+// Where `curtain` is called with these, the far curtain sees the sky
+// stretched and shifted.
+const FAR_X_SCALE: f32 = 0.8;
+const FAR_X_SHIFT: f32 = 3.7;
+
+// Per-column values, one texel per column. The texture is as wide as the
+// target; the sky's rows use only its first `u.res.x` texels (one per offscreen
+// column), the land's rows all of them (one per target column):
+// row 0 = far curtain (xw, edge, patches);
+// row 1 = near curtain (xw, edge, patches);
+// row 2 = (unused, the height of the tallest land in this column: see
+// land_floor; while the near land fades, the lower of its two stretches
+// stands for it, since only what is under both hides the sky for sure);
+// row 3 = the realistic mode's islands 3 and 4 (see below);
+// row 4 = the far, middle and near land's heights;
+// row 5 = for the lake, the colour its water mirrors (see mirror_light), and
+//         in w, while the near land fades (u.near_fade > 0), the near land's
+//         height on the stretch it is fading to (u.near_to).
+// The realistic mode has no curtains: in their place in rows 0 and 1 it
+// keeps where its first three islands can be seen in this column (see
+// island_span: low and high for island 0, then 1, then 2), and in row 3 the
+// same for islands 3 and 4.
+@fragment
+fn fs_columns(in: VsOut) -> @location(0) vec4<f32> {
+    let row = i32(in.pos.y);
+    if (row >= 4) {
+        let p = screen_pos(in.uv);
+        if (row == 5) {
+            var refl = vec3<f32>(0.0);
+            if (u.horizon == 4u) {
+                refl = mirror_light(p.x);
+            }
+            var near_to = 0.0;
+            if (u.near_fade > 0.0) {
+                near_to = land_height(near_x_to(p), 2);
+            }
+            return vec4<f32>(refl, near_to);
+        }
+        return vec4<f32>(
+            land_height(land_x(p, 0), 0),
+            land_height(land_x(p, 1), 1),
+            land_height(land_x(p, 2), 2),
+            0.0,
+        );
+    }
+    if (in.pos.x >= u.res.x) {
+        return vec4<f32>(0.0);
+    }
+    let p = vec2<f32>((in.pos.x / u.res.x - 0.5) * (u.res.x / u.res.y), 0.0);
+    let sky = sky_pos(p);
+    if (row == 3) {
+        if (u.realism == 1u) {
+            return vec4<f32>(island_span(3, p.x), island_span(4, p.x));
+        }
+        return vec4<f32>(0.0);
+    }
+    if (row == 2) {
+        var near = land_height(land_x(p, 2), 2);
+        if (u.near_fade > 0.0) {
+            near = min(near, land_height(near_x_to(p), 2));
+        }
+        let tallest = max(
+            land_height(land_x(p, 0), 0),
+            max(land_height(land_x(p, 1), 1), near),
+        );
+        return vec4<f32>(0.0, tallest, 0.0, 0.0);
+    }
+    var curtain = vec3<f32>(0.0);
+    if (u.realism == 1u) {
+        let mid = island_span(1, p.x);
+        if (row == 0) {
+            curtain = vec3<f32>(island_span(0, p.x), mid.x);
+        } else {
+            curtain = vec3<f32>(mid.y, island_span(2, p.x));
+        }
+    } else {
+        if (row == 0) {
+            curtain = curtain_column(sky.x * FAR_X_SCALE + FAR_X_SHIFT, 0.62, 101u);
+        } else {
+            curtain = curtain_column(sky.x, 0.40, 211u);
+        }
+    }
+    return vec4<f32>(curtain, 0.0);
+}
+
+// What the lake mirrors in the column at screen x: the aurora's mean colour
+// up that column, as it is added to the sky. The water is too ruffled to
+// show more than that.
+fn mirror_light(x: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let p = vec2<f32>(x, 0.36 + 0.17 * f32(i));
+        if (u.realism == 1u) {
+            sum += aurora_at(p);
+        } else {
+            let sky = sky_pos(p);
+            let far = curtain_column(sky.x * FAR_X_SCALE + FAR_X_SHIFT, 0.62, 101u);
+            let near = curtain_column(sky.x, 0.40, 211u);
+            sum += curtain(sky.y, far, 0.14, 0.35, 2, 101u) + curtain(sky.y, near, 0.20, 0.6, 3, 211u);
+        }
+    }
+    return sum * (0.25 * 0.8 * u.brightness * (0.5 + 0.7 * u.intensity));
+}
+
+@group(0) @binding(3) var columns: texture_2d<f32>;
+
+@fragment
+fn fs_aurora(in: VsOut) -> @location(0) vec4<f32> {
+    let p = screen_pos(in.uv);
+    let px = 1.0 / u.res.y;
+    let col0 = textureLoad(columns, vec2<i32>(i32(in.pos.x), 0), 0);
+    let col1 = textureLoad(columns, vec2<i32>(i32(in.pos.x), 1), 0);
+    if (u.realism == 1u) {
+        return realistic(in, p, col0, col1);
+    }
+
+    // Pixels well inside the land need no sky at all: the land is drawn over
+    // them later (see fs_blit), so any dark colour will do.
+    let glow = u.pal1.rgb * GLOW * u.brightness;
+    if (p.y < horizon_top() + px && p.y <= land_floor(i32(in.pos.x)) - 2.0 * px) {
+        return finish(SKY_LOW, in.pos.xy);
+    }
+
+    let sky = sky_pos(p);
+
+    // Night sky gradient, a little lighter near the horizon.
+    var c = mix(SKY_LOW, vec3<f32>(0.0004, 0.0007, 0.0018), smoothstep(0.0, 0.8, p.y));
+
+    // Stars fade out low in the sky.
+    c += vec3<f32>(0.85, 0.9, 1.0) * stars(sky) * smoothstep(0.05, 0.35, p.y);
+
+    // Two curtains: a far, higher, dimmer one and a near, brighter one.
+    var aur = curtain(sky.y, col0.xyz, 0.14, 0.35, 2, 101u);
+    aur += curtain(sky.y, col1.xyz, 0.20, 0.6, 3, 211u);
+    c += aur * u.brightness * (0.5 + 0.7 * u.intensity);
+
+    // Faint aurora light on the haze near the horizon.
+    c += glow * (1.0 - smoothstep(0.0, 0.25, p.y));
+
+    return finish(c, in.pos.xy);
+}
+
+// How low the land's top is in any of the five columns around column x. The
+// upscale blends neighbouring columns, so only pixels this far under the land
+// (and so never next to sky) can skip drawing the sky.
+fn land_floor(x: i32) -> f32 {
+    let last = i32(u.res.x) - 1;
+    var low = 9.0;
+    for (var k = -2; k <= 2; k++) {
+        low = min(low, textureLoad(columns, vec2<i32>(clamp(x + k, 0, last), 2), 0).y);
+    }
+    return low;
+}
+
+// ---- realistic mode ------------------------------------------------------
+//
+// The aurora is up to five separate "islands": short, thin, vertical
+// sheets of light, each standing on its own curve drawn on the "ceiling",
+// the horizontal plane at the aurora's lowest altitude (1 unit, roughly
+// 100 km). Ceiling coordinates are (x to the right, z away from the viewer),
+// with the viewer under the origin.
+//
+// A view ray at altitude s is above the ceiling point q * s, where q is
+// where the ray meets the ceiling. So walking up the ray is walking outward
+// along a straight line on the ceiling, and a sheet is seen wherever that
+// line crosses its curve; the crossing's s is the altitude it is seen at.
+// Each island's curve is a parabola in its own frame, so along the ray its
+// distance from the curve is a quadratic in s, and the stretch of the ray
+// inside the sheet is found exactly (no stepping, so no stepping artefacts).
+// That gives rays that converge overhead, sheets that brighten where the
+// line of sight runs along them, and near and far limbs of a bend.
+//
+// Each island lives for a while in its own part of the sky, growing from
+// nothing and fading back to nothing, and is then reborn elsewhere with a
+// new shape. They are the same for every pixel, so src/render/islands.rs
+// works them out once per frame and they arrive as uniforms.
+
+const R_FOCAL: f32 = 0.9;
+const R_PITCH: f32 = 0.5;      // camera looks up by this many radians
+const R_GAIN: f32 = 0.55;
+const R_RISE: f32 = 0.05;      // how soft a sheet's lower edge is (altitude)
+const GLOW_REACH: f32 = 0.6;   // how far an island's glow spreads (ceiling)
+const S_LO: f32 = 1.0;         // the sheets' light lies between these
+const S_HI: f32 = 2.3;         // altitudes
+
+const ISLANDS: i32 = 5;        // must match MAX_ISLANDS in islands.rs
+// Wavenumber of the ripples along an island.
+const W1: f32 = 2.3;
+
+// One island at this moment.
+struct Island {
+    rot: vec2<f32>,    // cos and sin of its heading
+    len: f32,          // half-length
+    wid: f32,          // half-thickness of the sheet
+    lum: f32,          // brightness; 0 when it is away
+    amp: f32,          // size of the ripples along it
+    phase: f32,        // where the ripples are
+    lilt: vec2<f32>,   // the ripple's second harmonic (cosine and sine parts)
+    rays: f32,         // 0 smooth glow .. 1 broken up into rays
+    drift: f32,        // slides its rays along (and tells islands apart)
+    // Its frame has x along it and y across, mirrored (m = -1) if need be
+    // so that its parabola bends toward -y, with curvature k >= 0; b is its
+    // centre (a point on the ceiling) in that frame.
+    b: vec2<f32>,
+    m: f32,
+    k: f32,
+};
+
+// Island `i` as it is now, from the uniforms.
+fn load_island(i: i32) -> Island {
+    let d = u.islands[i];
+    var o: Island;
+    o.b = d.place.xy;
+    o.rot = d.place.zw;
+    o.k = d.shape.x;
+    o.m = d.shape.y;
+    o.len = d.shape.z;
+    o.wid = d.shape.w;
+    o.lum = d.look.x;
+    o.amp = d.look.y;
+    o.phase = d.look.z;
+    o.rays = d.look.w;
+    o.drift = d.more.x;
+    o.lilt = d.more.yz;
+    return o;
+}
+
+// The ceiling direction `q` of a view ray, in island `o`'s frame: there the
+// ray's ceiling point at altitude s is a * s - o.b.
+fn island_frame(q: vec2<f32>, o: Island) -> vec2<f32> {
+    return vec2<f32>(o.rot.x * q.x + o.rot.y * q.y, o.m * (o.rot.x * q.y - o.rot.y * q.x));
+}
+
+// How far that ray stays from the island's curve while it is over the
+// island's length: the least and the greatest of its distance g past the
+// curve (so the ray comes within r of the curve only if the least is under
+// r and the greatest over -r). A ray that is never over the island gives
+// (1e9, -1e9).
+fn island_gap(a: vec2<f32>, o: Island) -> vec2<f32> {
+    // The stretch of the ray that is over the island's length.
+    let xr = 1.25 * o.len;
+    let ax = select(-1.0, 1.0, a.x >= 0.0) * max(abs(a.x), 1e-5);
+    let e0 = (o.b.x - xr) / ax;
+    let e1 = (o.b.x + xr) / ax;
+    let sa = max(min(e0, e1), S_LO);
+    let sb = min(max(e0, e1), S_HI);
+    if (sb <= sa) {
+        return vec2<f32>(1e9, -1e9);
+    }
+    // The distance g past the curve at both ends, and where it turns.
+    let pa = a * sa - o.b;
+    let pb = a * sb - o.b;
+    let g0 = pa.y + o.k * pa.x * pa.x;
+    let g1 = pb.y + o.k * pb.x * pb.x;
+    // g curves upward along the ray, so it is greatest at an end and least
+    // at an end or at its turn.
+    var least = min(g0, g1);
+    let ga = o.k * a.x * a.x + 1e-6;
+    let gb = a.y - 2.0 * o.k * a.x * o.b.x;
+    let turn = -0.5 * gb / ga;
+    if (turn > sa && turn < sb) {
+        least = o.k * o.b.x * o.b.x - o.b.y - 0.25 * gb * gb / ga;
+    }
+    return vec2<f32>(least, max(g0, g1));
+}
+
+// Whether that ray passes through the band around the island's curve that
+// holds its ripples, thickness and glow. Most rays do not.
+fn island_near(a: vec2<f32>, o: Island) -> bool {
+    // (island_light takes the sheet as up to 3.5 times thicker.)
+    let yr = max(GLOW_REACH, 1.6 * o.amp + 3.5 * o.wid + 0.02);
+    let gap = island_gap(a, o);
+    return gap.x < yr && gap.y > -yr;
+}
+
+// The stretch of the column at screen position x (screen heights, low then
+// high) outside which island `i` cannot be seen, so that most pixels can
+// skip it after one look. Worked out in the columns pass.
+const SPAN_STEPS: i32 = 40;
+
+fn island_span(i: i32, x: f32) -> vec2<f32> {
+    var lo = 2.0;
+    var hi = -1.0;
+    if (u.islands[i].look.x > 0.0) {
+        let o = load_island(i);
+        for (var j = 0; j < SPAN_STEPS; j++) {
+            let y = (f32(j) + 0.5) / f32(SPAN_STEPS);
+            let r = ceiling_ray(vec2<f32>(x, y));
+            if (r.z > 0.02 && island_near(island_frame(r.xy, o), o)) {
+                lo = min(lo, y);
+                hi = max(hi, y);
+            }
+        }
+    }
+    // The band is far wider than the gap between samples, so none of it is
+    // missed; allow a whole step each way for its ends. (If it is seen as
+    // two stretches, the dark between them is kept too.)
+    return vec2<f32>(lo - 1.0 / f32(SPAN_STEPS), hi + 1.0 / f32(SPAN_STEPS));
+}
+
+// 1D value noise in [0, 1).
+fn vnoise1(x: f32, salt: u32) -> f32 {
+    let fl = floor(x);
+    let f = x - fl;
+    let i = i32(fl);
+    return mix(hash2(vec2<i32>(i, 3), salt), hash2(vec2<i32>(i + 1, 3), salt), f * f * (3.0 - 2.0 * f));
+}
+
+// Integral from 0 to d of the sheet's brightness by height above its lower
+// edge: a soft rise, a bright foot of scale `h1` and a faint tall tail `h2`.
+fn height_int(d_in: f32, h1: f32, h2: f32) -> f32 {
+    let d = max(d_in, 0.0);
+    return 0.8 * h1 * (1.0 - exp(-d / h1)) + 0.2 * h2 * (1.0 - exp(-d / h2))
+        - R_RISE * (1.0 - exp(-d / R_RISE));
+}
+
+// Light of a sheet where the line of sight is inside it: around ceiling
+// point `q`, from altitude `s_lo` to `s_hi` (`run` before any clipping).
+// `rel` is how much sheet the ray passes through.
+fn sheet_light(q: vec2<f32>, s_lo: f32, s_hi: f32, run: f32, rel: f32, o: Island) -> vec3<f32> {
+    let t = u.time;
+    // Bundles of rays that drift along the sheet. They depend on the ceiling
+    // point only, so they are vertical in the world.
+    let n1 = vnoise(q * 2.3 + vec2<f32>(o.drift * 0.5, -t * 0.045), 421u);
+    // Fine rays are set by compass bearing alone, so each is exactly
+    // straight. Their spacing follows the distance in octaves, blended, to
+    // keep its size on the sheet. Far away they are smaller than a pixel:
+    // fade them out.
+    let far = dot(q, q);
+    let lod = 1.0 - smoothstep(60.0, 300.0, far);
+    let lr = 0.5 * log2(max(far, 0.05));
+    let oct = floor(lr);
+    // A ray that runs along the sheet looks through many rays: blur them.
+    let along = smoothstep(0.05, 0.4, run);
+    // (The light level leaves them out: its rays are the bundles alone.)
+    let fine = select(lod * o.rays * (1.0 - along), 0.0, u.detail == 0u);
+    var n2 = 0.5;
+    if (fine > 0.02) {
+        // (The ray's compass bearing is worked out only here: few pixels
+        // need it.)
+        let fa = atan2(q.x, q.y) * exp2(oct) * 11.0;
+        n2 = mix(vnoise1(fa + o.drift, 422u), vnoise1(2.0 * fa + o.drift, 422u), lr - oct);
+        if (u.detail == 2u) {
+            // The rich level adds a finer set of rays among them.
+            n2 = mix(n2, vnoise1(5.3 * fa - o.drift, 423u), 0.3);
+        }
+    }
+    let b = mix(n1 * mix(1.0, 0.3 + 1.4 * n2, select(lod * o.rays, 0.0, u.detail == 0u)), 0.45, along);
+    let rays = mix(0.6, 0.25 + 1.7 * b * b, 0.35 + 0.65 * o.rays);
+
+    // The lower edge undulates gently; bright rays stand taller.
+    let edge = 1.13 - 0.13 * mix(n1, 0.5, along);
+    if (s_hi <= edge) {
+        return vec3<f32>(0.0);
+    }
+    // Mean brightness over the stretch of altitude inside the sheet.
+    let h1 = 0.13 + 0.14 * b;
+    let h2 = 0.3 + 0.35 * b;
+    let span = max(s_hi - s_lo, 0.008);
+    let d = 0.5 * (s_lo + s_hi) - edge;
+    // (The last of the tall tail is faded out by S_HI.)
+    let vert = (height_int(d + 0.5 * span, h1, h2) - height_int(d - 0.5 * span, h1, h2)) / span
+        * (1.0 - smoothstep(S_HI - 0.9, S_HI, 0.5 * (s_lo + s_hi)));
+
+    let dc = max(d, 0.0);
+    var col = mix(u.pal0.rgb, u.pal1.rgb, smoothstep(0.0, 0.12, dc) * (1.0 - 0.5 * b));
+    col = mix(col, u.pal2.rgb, 0.7 * smoothstep(0.4, 1.1, dc));
+    return col * (rays * vert * rel * exp(-far / 90.0));
+}
+
+// The two roots of a s^2 + b s + c (a > 0, discriminant `disc` >= 0), low
+// then high, in a form that stays exact as a goes to zero.
+fn roots(a: f32, b: f32, c: f32, disc: f32) -> vec2<f32> {
+    let sq = sqrt(max(disc, 0.0));
+    let h = -0.5 * (b + select(-sq, sq, b >= 0.0));
+    if (abs(h) < 1e-12) {
+        return vec2<f32>(0.0);
+    }
+    let r1 = h / a;
+    let r2 = c / h;
+    return vec2<f32>(min(r1, r2), max(r1, r2));
+}
+
+// Mean density of a sheet whose density falls linearly from 1 on its curve
+// to 0 one half-width away, over the distances t..1 (in half-widths).
+fn mean_density(t: f32) -> f32 {
+    return select((0.5 - t - 0.5 * t * t) / (1.0 - t), 0.5 * (1.0 - t), t >= 0.0);
+}
+
+// A view ray in an island's own frame (x along the island, y across). There
+// the ray's ceiling point at altitude s is a * s - b, and its distance past
+// the island's smooth curve is g(s) = y + k x^2, the quadratic
+// ga s^2 + gb s + gc with ga > 0.
+struct Sight {
+    q: vec2<f32>,      // where the ray meets the ceiling
+    path: f32,         // the ray's length per unit of altitude
+    a: vec2<f32>,
+    ga: f32,
+    gb: f32,
+    gc: f32,
+    s0: vec2<f32>,     // altitudes at which the ray meets the smooth curve
+    wid: f32,          // the sheet's half-thickness as this ray sees it
+    amp: f32,          // and the size of its ripples
+    rippled: f32,      // 1 where the ripples are drawn .. 0 where smoothed away
+};
+
+// Light from one stretch (altitudes lo..hi) of the ray inside the sheet,
+// found from the ripple as it is at crossing `j` (altitude s1). `dens` is
+// the sheet's density along the ray.
+fn stretch_light(lo: f32, hi: f32, j: i32, s1: f32, dens: f32, v: Sight, o: Island) -> vec3<f32> {
+    let clo = max(lo, S_LO);
+    let chi = min(hi, S_HI);
+    if (chi <= clo) {
+        return vec3<f32>(0.0);
+    }
+    let sc = 0.5 * (clo + chi);
+    // The two crossings each have their own picture of the ripple; between
+    // them, pass smoothly from one picture to the other.
+    // (A ray that only grazes the curve has one picture, j = 2.)
+    let side = smoothstep(0.25, 0.75, (sc - v.s0.x) / max(v.s0.y - v.s0.x, 1e-4));
+    let share = select(select(1.0 - side, side, j == 1), 1.0, j == 2);
+    // That picture of the ripple holds only near where it was taken.
+    let trust = 1.0 - v.rippled * smoothstep(0.7, 1.5, W1 * abs(v.a.x) * (abs(sc - s1) + 0.25 * (chi - clo)));
+    // Ends that fade out, and brighter and dimmer stretches between.
+    let xc = (v.a.x * sc - o.b.x) / o.len;
+    // Nor can a ripple carry the sheet further than its own size from the
+    // smooth curve (this also keeps the sheet inside the band that
+    // `island_near` tests).
+    let off = abs((v.ga * sc + v.gb) * sc + v.gc) - v.wid;
+    let win = max(1.0 - xc * xc, 0.0) * trust * share * (1.0 - smoothstep(1.1 * v.amp, 1.6 * v.amp + 0.02, off));
+    if (win <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let knots = 0.6 + 0.4 * sin(3.1 * xc + 0.6 * o.drift);
+    // How many sheet-thicknesses the ray passes through; a sheet seen
+    // edge-on would be many times brighter, so ease that off.
+    let thick = dens * (chi - clo);
+    let rel = thick / (1.0 + 0.45 * thick / o.lum) * win * win * knots;
+    return sheet_light(v.q * sc, clo, chi, hi - lo, rel, o);
+}
+
+// Light of the sheet around crossing `j` (0 on the ray's way in toward the
+// island's bend, 1 on its way out, 2 where it only comes near).
+fn crossing_light(j: i32, v: Sight, o: Island) -> vec3<f32> {
+    let s1 = select(v.s0.x, v.s0.y, j == 1);
+    let ax = v.a.x;
+    let x1 = ax * s1 - o.b.x;
+    // (The ripple can shift the crossing, but not by more than this before
+    // `trust` has faded it out.)
+    if (abs(x1) > o.len + 0.66 || abs(s1 - 0.5 * (S_LO + S_HI)) * W1 * abs(ax) > 0.5 * (S_HI - S_LO) * W1 * abs(ax) + 1.5) {
+        return vec3<f32>(0.0);
+    }
+    // The curve ripples sideways there. Take the ripple along the ray as
+    // its value, slope and curvature at that point, which keeps g a
+    // quadratic (wa s^2 + wb s + wc, turned over if need be so that wa > 0:
+    // only |g| matters).
+    // The ripple is a wave and its second harmonic:
+    // sin(r) + lilt.x sin(2r) + lilt.y cos(2r).
+    let r = W1 * x1 + o.phase;
+    let sr = sin(r);
+    let cr = cos(r);
+    let s2 = 2.0 * sr * cr;
+    let c2 = 1.0 - 2.0 * sr * sr;
+    let har = o.lilt.x * s2 + o.lilt.y * c2;
+    // (Times m, so that it stays put on the sky when the frame is mirrored
+    // as the bend changes sides.)
+    let rip = v.amp * o.m;
+    let n0 = rip * (sr + har);
+    let n1 = rip * W1 * (cr + 2.0 * (o.lilt.x * c2 - o.lilt.y * s2)) * ax;
+    let n2 = -0.5 * rip * W1 * W1 * (sr + 4.0 * har) * ax * ax;
+    var wa = v.ga - n2;
+    let flip = select(1.0, -1.0, wa < 0.0);
+    wa = max(abs(wa), 1e-6);
+    let wb = flip * (v.gb - n1 + 2.0 * n2 * s1);
+    let wc = flip * (v.gc - n0 + n1 * s1 - n2 * s1 * s1);
+    let low = wc - 0.25 * wb * wb / wa;   // g's least value on the ray
+    if (low >= v.wid) {
+        return vec3<f32>(0.0);
+    }
+    // The ray is inside the sheet while |g| < wid: one stretch, or two with
+    // a gap where it has passed right through.
+    let out = roots(wa, wb, wc - v.wid, wb * wb - 4.0 * wa * (wc - v.wid));
+    let dens = mean_density(max(low, -v.wid) / v.wid) * v.path / v.wid * o.lum;
+    let dm = wb * wb - 4.0 * wa * (wc + v.wid);
+    if (dm <= 0.0) {
+        return stretch_light(out.x, out.y, j, s1, dens, v, o);
+    }
+    let gap = roots(wa, wb, wc + v.wid, dm);
+    return stretch_light(out.x, gap.x, j, s1, dens, v, o)
+        + stretch_light(gap.y, out.y, j, s1, dens, v, o);
+}
+
+// Light of island `o` along the view ray that meets the ceiling at `q`
+// (`path` is the ray's length per unit of altitude). The glow around the
+// island is added to `halo`.
+// (Nothing below is a loop: with this shader compiler a loop costs more
+// than its body written out.)
+fn island_light(q: vec2<f32>, path: f32, o: Island, halo: ptr<function, f32>) -> vec3<f32> {
+    var v: Sight;
+    v.q = q;
+    v.path = path;
+    v.a = island_frame(q, o);
+    let a = v.a;
+    let gap = island_gap(a, o);
+    let yr = max(GLOW_REACH, 1.6 * o.amp + 3.5 * o.wid + 0.02);
+    if (gap.x >= yr || gap.y <= -yr) {
+        return vec3<f32>(0.0);
+    }
+    let b = o.b;
+    let k = o.k;
+    // Seen end-on, a rippled sheet is all knife edges, and the ripple
+    // cannot be followed far along the ray (see `trust`): there, take the
+    // sheet as thicker than it is, and as smooth.
+    let obl = a.x * a.x / dot(a, a);
+    v.wid = o.wid * (1.0 + 2.5 * obl);
+    v.rippled = 1.0 - smoothstep(0.2, 0.65, obl);
+    v.amp = o.amp * v.rippled;
+    v.ga = k * a.x * a.x + 1e-6;
+    v.gb = a.y - 2.0 * k * a.x * b.x;
+    v.gc = k * b.x * b.x - b.y;
+
+    // A soft glow around the whole island, taken at one altitude.
+    let pg = a * 1.2 - b;
+    let xg = pg.x / (1.25 * o.len);
+    let dg = (pg.y + k * pg.x * pg.x) / GLOW_REACH;
+    let wg = max(1.0 - xg * xg, 0.0) * max(1.0 - dg * dg, 0.0);
+    *halo += o.lum * wg * wg * wg;
+
+    // The sheet itself keeps closer to the curve than the glow does (see
+    // `off` in stretch_light): most rays that pass through the glow miss it.
+    let reach = 1.6 * v.amp + v.wid + 0.02;
+    if (gap.x >= reach || gap.y <= -reach) {
+        return vec3<f32>(0.0);
+    }
+
+    // Where the ray meets the smooth curve (or comes nearest to it, at
+    // altitude `turn`): on its way in toward the bend, and on its way out.
+    let turn = -0.5 * v.gb / v.ga;
+    let d0 = v.gb * v.gb - 4.0 * v.ga * v.gc;
+    v.s0 = vec2<f32>(turn);
+    if (d0 <= 0.0) {
+        return crossing_light(2, v, o);
+    }
+    v.s0 = roots(v.ga, v.gb, v.gc, d0);
+    return crossing_light(0, v, o) + crossing_light(1, v, o);
+}
+
+// Where the view ray through screen point `p` meets the ceiling (xy), and
+// the sine of its elevation (z). Rays at or below the horizon give z = 0.
+fn ceiling_ray(p: vec2<f32>) -> vec3<f32> {
+    let sx = p.x + u.camera.x * 0.5;
+    let sy = p.y - 0.5;
+    let pitch = R_PITCH + u.camera.y * 0.1;
+    let cp = cos(pitch);
+    let sp = sin(pitch);
+    let up = sy * cp + R_FOCAL * sp;
+    let fwd = R_FOCAL * cp - sy * sp;
+    let e = max(up, 0.0) / length(vec3<f32>(sx, up, fwd));
+    return vec3<f32>(vec2<f32>(sx, fwd) / max(up, 1e-4), e);
+}
+
+// Turn the islands' summed light and glow into the aurora's colour.
+fn aurora_tone(light: vec3<f32>, halo: f32, e: f32) -> vec3<f32> {
+    var aur = light / (1.0 + 0.5 * dot(light, vec3<f32>(0.3, 0.6, 0.1)));
+    aur += u.pal1.rgb * (0.16 * halo / (1.0 + 0.5 * halo));
+    // Dimmed by the thick air just above the horizon.
+    return aur * (R_GAIN * smoothstep(0.02, 0.16, e));
+}
+
+// The aurora at screen point `p`, with the islands worked out on the spot:
+// for the columns pass only.
+fn aurora_at(p: vec2<f32>) -> vec3<f32> {
+    let r = ceiling_ray(p);
+    if (r.z <= 0.02) {
+        return vec3<f32>(0.0);
+    }
+    let q = r.xy;
+    let qq = dot(q, q);
+    var halo = 0.0;
+    var light = vec3<f32>(0.0);
+    for (var i = 0; i < ISLANDS; i++) {
+        if (u.islands[i].look.x > 0.0) {
+            light += island_light(q, sqrt(qq + 1.0), load_island(i), &halo);
+        }
+    }
+    return aurora_tone(light, halo, r.z);
+}
+
+// Island `i`'s light at a pixel at screen height y, where `span` is the
+// stretch of the pixel's column in which the island can be seen.
+fn island_pixel(i: i32, span: vec2<f32>, y: f32, q: vec2<f32>, path: f32, halo: ptr<function, f32>) -> vec3<f32> {
+    if (y < span.x || y > span.y) {
+        return vec3<f32>(0.0);
+    }
+    return island_light(q, path, load_island(i), halo);
+}
+
+fn sky_real(e: f32) -> vec3<f32> {
+    return mix(vec3<f32>(0.010, 0.020, 0.045), vec3<f32>(0.0025, 0.005, 0.020), smoothstep(0.0, 0.6, e));
+}
+
+fn realistic(in: VsOut, p: vec2<f32>, col0: vec4<f32>, col1: vec4<f32>) -> vec4<f32> {
+    let px = 1.0 / u.res.y;
+    let sky_h = sky_real(0.0);
+    // The aurora's light on the haze and the land.
+    let glow = u.pal1.rgb * 0.008 * u.brightness;
+
+    // Pixels well inside the land need no sky at all (see fs_aurora).
+    let x = i32(in.pos.x);
+    if (p.y < horizon_top() + px && p.y <= land_floor(x) - 2.0 * px) {
+        return finish(sky_h, in.pos.xy);
+    }
+
+    let r = ceiling_ray(p);
+    let e = r.z;
+    var c = sky_real(e) + glow * 1.6 * exp(-e / 0.1);
+    var lum = 0.0;
+    if (e > 0.02) {
+        let q = r.xy;
+        let qq = dot(q, q);
+        let path = sqrt(qq + 1.0);
+        var halo = 0.0;
+        var light = vec3<f32>(0.0);
+        // (Written out, not looped: a loop costs every pixel of the sky
+        // more than these tests do.)
+        light += island_pixel(0, col0.xy, p.y, q, path, &halo);
+        light += island_pixel(1, vec2<f32>(col0.z, col1.x), p.y, q, path, &halo);
+        light += island_pixel(2, col1.yz, p.y, q, path, &halo);
+        if (u.islands[3].look.x > 0.0 || u.islands[4].look.x > 0.0) {
+            let more = textureLoad(columns, vec2<i32>(x, 3), 0);
+            light += island_pixel(3, more.xy, p.y, q, path, &halo);
+            light += island_pixel(4, more.zw, p.y, q, path, &halo);
+        }
+        let aur = aurora_tone(light, halo, e);
+        lum = dot(aur, vec3<f32>(0.3, 0.6, 0.1));
+        c += aur * u.brightness * (0.5 + 0.7 * u.intensity);
+    }
+    let sky = sky_pos(p);
+    c += vec3<f32>(0.85, 0.9, 1.0) * stars(sky) * smoothstep(0.05, 0.3, p.y) * (1.0 - clamp(lum * 1.5, 0.0, 0.8));
+
+    return finish(c, in.pos.xy);
+}
+
+// ---- upscale, and the land -------------------------------------------
+
+// Distinct binding numbers from the uniform so the module has no clashes.
+@group(0) @binding(1) var src_tex: texture_2d<f32>;
+@group(0) @binding(2) var src_samp: sampler;
+@group(0) @binding(4) var land_cols: texture_2d<f32>;
+
+// Where the land's band ends and the plain sky begins (screen heights). A
+// little above the highest land (horizon_top), so the band holds every pixel
+// the land can touch at any target size.
+fn band_top() -> f32 {
+    return horizon_top() + 0.02;
+}
+
+// A rectangle across the whole target from screen height `lo` to `hi` (up
+// from the bottom), as two triangles; `uv` is as in vs_fullscreen. Corner `k`
+// of a triangle pair is given by index `i`.
+fn band_corner(i: u32) -> u32 {
+    var corner = array<u32, 6>(0u, 1u, 2u, 2u, 1u, 3u);
+    return corner[i];
+}
+
+fn band_vertex(i: u32, lo: f32, hi: f32) -> VsOut {
+    let k = band_corner(i);
+    let cx = f32(k & 1u) * 2.0 - 1.0;
+    let cy = mix(lo, hi, f32(k >> 1u)) * 2.0 - 1.0;
+    var out: VsOut;
+    out.pos = vec4<f32>(cx, cy, 0.0, 1.0);
+    out.uv = vec2<f32>((cx + 1.0) * 0.5, (1.0 - cy) * 0.5);
+    return out;
+}
+
+// The sky's part of the picture: from the band's top up.
+@vertex
+fn vs_sky(@builtin(vertex_index) i: u32) -> VsOut {
+    return band_vertex(i, band_top(), 1.0);
+}
+
+@fragment
+fn fs_blit(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(src_tex, src_samp, in.uv).rgb, 1.0);
+}
+
+// For *Srgb targets the hardware encodes on write, so decode first.
+@fragment
+fn fs_blit_srgb(in: VsOut) -> @location(0) vec4<f32> {
+    let c = textureSample(src_tex, src_samp, in.uv).rgb;
+    return vec4<f32>(pow(c, vec3<f32>(2.2)), 1.0);
+}
+
+// finish()'s tone map and encoding, without the dither.
+fn encode(c: vec3<f32>) -> vec3<f32> {
+    return pow(vec3<f32>(1.0) - exp(-c * 1.2), vec3<f32>(1.0 / 2.2));
+}
+
+// Its inverse (only the land's thin edge band needs it).
+fn decode(c: vec3<f32>) -> vec3<f32> {
+    let t = pow(clamp(c, vec3<f32>(0.0), vec3<f32>(0.998)), vec3<f32>(2.2));
+    return -log(vec3<f32>(1.0) - t) / 1.2;
+}
+
+// The horizon haze's colour and the aurora's light on it, as the land is
+// lit by them.
+fn land_light() -> array<vec3<f32>, 2> {
+    let real = u.realism == 1u;
+    return array<vec3<f32>, 2>(
+        select(SKY_LOW, sky_real(0.0), real),
+        u.pal1.rgb * select(GLOW, 0.008, real) * u.brightness,
+    );
+}
+
+// The land's band is drawn as this many strips, one above the other (see
+// vs_land). It must match LAND_STRIPS in src/render/mod.rs.
+const LAND_STRIPS: u32 = 32u;
+
+// What the land's band hands its pixels: each layer's colour where it is solid
+// ground, which depends only on the height and so is worked out at the strips'
+// corners and blended between (the colour changes slowly, so 32 strips are
+// indistinguishable from per pixel); and how far one step of dither moves that
+// colour in the output. Only pixels within a few pixels of a layer's outline
+// (see land_edge) need more than these.
+struct LandOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) tone0: vec3<f32>,
+    @location(2) tone1: vec3<f32>,
+    @location(3) tone2: vec3<f32>,
+    @location(4) grain0: vec3<f32>,
+    @location(5) grain1: vec3<f32>,
+    @location(6) grain2: vec3<f32>,
+    // How much the near land's colour rises at full rim light (see rim_light).
+    @location(7) rim: vec3<f32>,
+};
+
+// Layer `layer`'s colour at height y as the target stores it. A *Srgb target
+// encodes on write, so it is handed the decoded colour (which is just the tone
+// map: the gamma cancels).
+fn strip_tone(layer: i32, y: f32, light: array<vec3<f32>, 2>, srgb: bool) -> vec3<f32> {
+    let lin = land_tone(layer, y, light[0], light[1]);
+    return select(encode(lin), vec3<f32>(1.0) - exp(-lin * 1.2), srgb);
+}
+
+// How far one step of dither moves that colour in the output: nothing extra
+// on a plain target, proportionally more through a *Srgb target's decode.
+fn strip_grain(layer: i32, y: f32, light: array<vec3<f32>, 2>, srgb: bool) -> vec3<f32> {
+    let enc = encode(land_tone(layer, y, light[0], light[1]));
+    return select(vec3<f32>(1.0), 2.2 * pow(enc, vec3<f32>(1.2)), srgb);
+}
+
+fn land_vertex(i: u32, srgb: bool) -> LandOut {
+    let strip = i / 6u;
+    let k = band_corner(i % 6u);
+    let top = band_top();
+    let lo = top * f32(strip) / f32(LAND_STRIPS);
+    let hi = top * f32(strip + 1u) / f32(LAND_STRIPS);
+    let v = band_vertex(i % 6u, lo, hi);
+    let y = select(lo, hi, (k >> 1u) == 1u);
+    let light = land_light();
+    var out: LandOut;
+    out.pos = v.pos;
+    out.uv = v.uv;
+    out.tone0 = strip_tone(0, y, light, srgb);
+    out.tone1 = strip_tone(1, y, light, srgb);
+    out.tone2 = strip_tone(2, y, light, srgb);
+    out.grain0 = strip_grain(0, y, light, srgb);
+    out.grain1 = strip_grain(1, y, light, srgb);
+    out.grain2 = strip_grain(2, y, light, srgb);
+    let rimmed = land_tone(2, y, light[0], light[1]) + rim_light();
+    out.rim = select(encode(rimmed), vec3<f32>(1.0) - exp(-rimmed * 1.2), srgb) - out.tone2;
+    return out;
+}
+
+// The land's band: from the bottom up to where the sky's part begins.
+@vertex
+fn vs_land(@builtin(vertex_index) i: u32) -> LandOut {
+    return land_vertex(i, false);
+}
+
+@vertex
+fn vs_land_srgb(@builtin(vertex_index) i: u32) -> LandOut {
+    return land_vertex(i, true);
+}
+
+// The far, middle and near land's heights in column x: the near land on the
+// stretch it is fading to when `alt` (only meaningful while u.near_fade > 0).
+fn land_tops_at(x: i32, alt: bool) -> vec3<f32> {
+    var tops = textureLoad(land_cols, vec2<i32>(x, 4), 0).xyz;
+    if (alt) {
+        tops.z = textureLoad(land_cols, vec2<i32>(x, 5), 0).w;
+    }
+    return tops;
+}
+
+// The picture at `uv` where the land is not simply solid near ground: the
+// sky, upscaled from the offscreen texture, with the land drawn over it at
+// this pixel's own resolution (encoded, without dither where the sky shows).
+// `tops` are the layers' heights in this column, `x` the column and `px` one
+// target pixel in screen heights; `alt` says `tops` has the near land on the
+// stretch it is fading to.
+fn land_edge(uv: vec2<f32>, p: vec2<f32>, x: i32, last: i32, tops: vec3<f32>, px: f32, dither: f32, alt: bool) -> vec3<f32> {
+    let light = land_light();
+    // The rim of aurora light just under the near trees' outline.
+    let lit = rim_light() * rim_weight(tops.z - p.y);
+    // A steep flank moves up or down by several pixels per column, so its
+    // anti-aliasing ramp must be as tall as the step or it would saw.
+    let run = abs(land_tops_at(min(x + 1, last), alt) - land_tops_at(max(x - 1, 0), alt));
+    let ws = clamp(0.25 * run, vec3<f32>(px), vec3<f32>(4.0 * px));
+    var refl = vec3<f32>(0.0);
+    if (u.horizon == 4u) {
+        refl = textureLoad(land_cols, vec2<i32>(x, 5), 0).xyz;
+    }
+
+    // Under a layer's solid part, or under the lake's surface, nothing behind
+    // shows, so the sky is not even read.
+    let solid = max(max(tops.x - ws.x, tops.y - ws.y), tops.z - ws.z);
+    if (p.y <= solid || (u.horizon == 4u && p.y < WATER - px)) {
+        return encode(land_over(vec3<f32>(0.0), p.y, tops, ws, light[0], light[1], refl, px, lit)) + dither;
+    }
+    let sky = textureSampleLevel(src_tex, src_samp, uv, 0.0).rgb;
+    return encode(land_over(decode(sky), p.y, tops, ws, light[0], light[1], refl, px, lit));
+}
+
+// The band's colour at this pixel, in the target's own encoding, with the near
+// land standing as `tops` says (on the stretch it is fading to when `alt`).
+// This is the picture one stretch makes on its own, built by the rule a hold
+// uses, so a fade starts and ends without a step: the fade's picture is a mix
+// of two of these.
+fn land_color(in: LandOut, p: vec2<f32>, x: i32, last: i32, tops: vec3<f32>, px: f32, dither: f32, alt: bool, srgb: bool) -> vec3<f32> {
+    // Nearly all of the band is one layer's solid ground, which hides all
+    // else, so its colour from the vertex stage is the answer. An edge's
+    // ramp is at most 4 pixels (see land_edge), so only pixels within that
+    // of a layer's outline need more.
+    let m = 4.0 * px;
+    if (p.y <= tops.z - m) {
+        // Under the outline, within the rim's width, the aurora's light.
+        let rim = select(0.0, rim_weight(tops.z - p.y), light_gain() > 0.0);
+        return in.tone2 + in.rim * rim + in.grain2 * dither;
+    }
+    // Past the near layer's ramp the middle and far layers show; the lake's
+    // surface (drawn over both) is the exception.
+    if (p.y >= tops.z + m && (u.horizon != 4u || p.y >= WATER + m)) {
+        if (p.y <= tops.y - m) {
+            return in.tone1 + in.grain1 * dither;
+        }
+        if (p.y >= tops.y + m && p.y <= tops.x - m) {
+            return in.tone0 + in.grain0 * dither;
+        }
+    }
+    let c = land_edge(in.uv, p, x, last, tops, px, dither, alt);
+    return select(c, pow(c, vec3<f32>(2.2)), srgb);
+}
+
+fn land_pixel(in: LandOut, srgb: bool) -> vec4<f32> {
+    let p = screen_pos(in.uv);
+    let dims = textureDimensions(land_cols);
+    // One target pixel, in screen heights.
+    let px = (u.res.x / u.res.y) / f32(dims.x);
+    if (p.y >= horizon_top() + px) {
+        let c = textureSampleLevel(src_tex, src_samp, in.uv, 0.0).rgb;
+        return vec4<f32>(select(c, pow(c, vec3<f32>(2.2)), srgb), 1.0);
+    }
+    let last = i32(dims.x) - 1;
+    let x = clamp(i32(in.uv.x * f32(dims.x)), 0, last);
+    let tops = land_tops_at(x, false);
+    // While the near land fades, its height on the stretch it is fading to.
+    let fading = u.near_fade > 0.0;
+    var tops_to = tops;
+    if (fading) {
+        tops_to = land_tops_at(x, true);
+    }
+    // Well above every layer (an edge's ramp is at most 4 pixels, see
+    // land_edge) the picture is just the sky.
+    if (p.y >= max(max(tops.x, tops.y), max(tops.z, tops_to.z)) + 4.0 * px) {
+        let sky = textureSampleLevel(src_tex, src_samp, in.uv, 0.0).rgb;
+        return vec4<f32>(select(sky, pow(sky, vec3<f32>(2.2)), srgb), 1.0);
+    }
+    let dither = (hash2(vec2<i32>(in.pos.xy), 9001u) - 0.5) / 255.0;
+    var c = land_color(in, p.xy, x, last, tops, px, dither, false, srgb);
+    // While the near land fades, the picture is a mix of the two stretches'
+    // pictures: everything but the near layer is the same in both, so this is
+    // the near layer's coverage fading from one to the other.
+    if (fading) {
+        c = mix(c, land_color(in, p.xy, x, last, tops_to, px, dither, true, srgb), u.near_fade);
+    }
+    return vec4<f32>(c, 1.0);
+}
+
+@fragment
+fn fs_land_blit(in: LandOut) -> @location(0) vec4<f32> {
+    return land_pixel(in, false);
+}
+
+@fragment
+fn fs_land_blit_srgb(in: LandOut) -> @location(0) vec4<f32> {
+    return land_pixel(in, true);
+}

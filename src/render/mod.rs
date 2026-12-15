@@ -1,0 +1,549 @@
+//! The aurora renderer: draws a [`SceneParams`] frame into any colour target.
+//!
+//! The sky is drawn at `size * render_scale` into an offscreen texture, then
+//! upscaled to the target with linear filtering. The land is not: its heights
+//! are worked out once per target column, and the final pass draws it over the
+//! upscaled sky at the target's own resolution, so the foreground stays crisp
+//! however small the sky is rendered. Values that depend only on the column
+//! are computed first, once per column. The same renderer serves the
+//! full-screen saver, the `/p` preview and the settings preview.
+
+pub mod islands;
+
+use crate::scene::{Dance, Detail, Horizon, Realism, SceneParams, TreeLight, TreeShape};
+
+const SHADER: &str = include_str!("aurora.wgsl");
+
+/// Format of the reduced-resolution offscreen texture. It holds
+/// gamma-encoded colour, so 8 bits per channel does not band badly.
+const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Format of the per-column texture (target width x `COLUMN_ROWS`). Full
+/// 32-bit floats, so the columns match what the scene pass would compute
+/// itself.
+const COLUMNS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+
+/// Rows of the per-column texture: 0 to 3 hold the sky's per-column values
+/// (one texel per offscreen column), and rows 4 and 5 the land's (one per
+/// target column): see `fs_columns` in aurora.wgsl.
+const COLUMN_ROWS: u32 = 6;
+
+/// The land's band along the horizon is drawn as this many strips; the same
+/// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
+const LAND_STRIPS: u32 = 32;
+
+/// Mirrors `Uniforms` in aurora.wgsl (448 bytes, 16-byte aligned: the WGSL
+/// array of islands starts on a 16-byte boundary, hence the padding).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Uniforms {
+    palette: [[f32; 4]; 3],
+    res: [f32; 2],
+    camera: [f32; 2],
+    time: f32,
+    brightness: f32,
+    intensity: f32,
+    star_density: f32,
+    seed: u32,
+    horizon: u32,
+    realism: u32,
+    dance: u32,
+    pan: f32,
+    detail: u32,
+    tree_shape: u32,
+    tree_light: u32,
+    near_from: f32,
+    near_to: f32,
+    near_fade: f32,
+    _pad: f32,
+    islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
+}
+
+impl Uniforms {
+    fn new(p: &SceneParams, res: (u32, u32)) -> Self {
+        let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+        Uniforms {
+            palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
+            res: [res.0 as f32, res.1 as f32],
+            camera: p.camera,
+            time: p.time,
+            brightness: p.brightness,
+            intensity: p.intensity,
+            star_density: p.star_density,
+            seed: p.seed,
+            horizon: match p.horizon {
+                Horizon::Pines => 0,
+                Horizon::Mountains => 1,
+                Horizon::Flat => 2,
+                Horizon::Forest => 3,
+                Horizon::Lake => 4,
+            },
+            realism: match p.realism {
+                Realism::Efficient => 0,
+                Realism::Realistic => 1,
+            },
+            dance: match p.dance {
+                Dance::Calm => 0,
+                Dance::Rolling => 1,
+                Dance::Substorm => 2,
+            },
+            pan: p.pan,
+            detail: match p.detail {
+                Detail::Light => 0,
+                Detail::Standard => 1,
+                Detail::Rich => 2,
+            },
+            tree_shape: match p.tree_shape {
+                TreeShape::Simple => 0,
+                TreeShape::Natural => 1,
+            },
+            tree_light: match p.tree_light {
+                TreeLight::Off => 0,
+                TreeLight::Soft => 1,
+                TreeLight::Rich => 2,
+            },
+            near_from: p.near_from,
+            near_to: p.near_to,
+            near_fade: p.near_fade,
+            _pad: 0.0,
+            // Efficient draws no islands: leave them all away.
+            islands: match p.realism {
+                Realism::Efficient => [[[0.0; 4]; 4]; islands::MAX_ISLANDS],
+                Realism::Realistic => islands::islands(p).map(|o| o.packed()),
+            },
+        }
+    }
+}
+
+struct Offscreen {
+    /// The offscreen size and the target's width (the columns' width).
+    size: ((u32, u32), u32),
+    view: wgpu::TextureView,
+    columns_view: wgpu::TextureView,
+    aurora_bind_group: wgpu::BindGroup,
+    blit_bind_group: wgpu::BindGroup,
+}
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    uniform_buffer: wgpu::Buffer,
+    columns_pipeline: wgpu::RenderPipeline,
+    columns_bind_group: wgpu::BindGroup,
+    aurora_pipeline: wgpu::RenderPipeline,
+    aurora_layout: wgpu::BindGroupLayout,
+    blit_pipeline: wgpu::RenderPipeline,
+    land_blit_pipeline: wgpu::RenderPipeline,
+    blit_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    offscreen: Option<Offscreen>,
+}
+
+impl Renderer {
+    /// Build the pipelines. `target_format` is the format of the views later
+    /// passed to [`Renderer::render`], typically a surface format.
+    ///
+    /// The offscreen texture holds gamma-encoded 8-bit values, and the blit
+    /// writes them out as-is (or decoded, for `*Srgb` formats). So only 8-bit
+    /// UNORM or UNORM-sRGB colour targets (`Rgba8Unorm`, `Bgra8UnormSrgb`
+    /// and so on) give correct colour; float or 10-bit targets are not
+    /// supported.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+    ) -> Renderer {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("aurora.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aurora uniforms"),
+            size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let uniform_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let columns_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("columns bind group layout"),
+            entries: &[uniform_entry],
+        });
+        let columns_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("columns bind group"),
+            layout: &columns_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+        let aurora_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("aurora bind group layout"),
+            entries: &[
+                uniform_entry,
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blit bind group layout"),
+            entries: &[
+                // The band's vertex shader reads the horizon from it too.
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ..uniform_entry
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let columns_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &columns_layout,
+            "vs_fullscreen",
+            "fs_columns",
+            COLUMNS_FORMAT,
+            "columns pipeline",
+        );
+        let aurora_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &aurora_layout,
+            "vs_fullscreen",
+            "fs_aurora",
+            OFFSCREEN_FORMAT,
+            "aurora pipeline",
+        );
+        // An sRGB target encodes on write; the offscreen texture is already
+        // encoded, so that variant decodes before writing.
+        let (blit_entry, land_vertex, land_entry) = if target_format.is_srgb() {
+            ("fs_blit_srgb", "vs_land_srgb", "fs_land_blit_srgb")
+        } else {
+            ("fs_blit", "vs_land", "fs_land_blit")
+        };
+        // The upscale draws the sky's part of the picture; a second draw lays
+        // the land over its band along the horizon at the target's resolution.
+        let blit_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_sky",
+            blit_entry,
+            target_format,
+            "blit pipeline",
+        );
+        let land_blit_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            land_vertex,
+            land_entry,
+            target_format,
+            "land blit pipeline",
+        );
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("upscale sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        Renderer {
+            device: device.clone(),
+            queue: queue.clone(),
+            uniform_buffer,
+            columns_pipeline,
+            columns_bind_group,
+            aurora_pipeline,
+            aurora_layout,
+            blit_pipeline,
+            land_blit_pipeline,
+            blit_layout,
+            sampler,
+            offscreen: None,
+        }
+    }
+
+    /// Record one frame into `encoder`, drawing to `target` (of `size` pixels).
+    ///
+    /// The uniforms are written through the queue, so they take effect at the
+    /// next submit: submit each frame before rendering another with this
+    /// renderer.
+    pub fn render(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        render_scale: f32,
+        params: &SceneParams,
+    ) {
+        let scale = if render_scale.is_finite() { render_scale.clamp(0.05, 1.0) } else { 1.0 };
+        // At least 1x1 (a zero-sized texture is invalid) and at most the
+        // device's texture limit (an oversized one is a validation error).
+        let max_dim = self.device.limits().max_texture_dimension_2d;
+        let dim = |n: u32| ((n as f32 * scale).round() as u32).clamp(1, max_dim);
+        let scaled = (dim(size.0), dim(size.1));
+        self.ensure_offscreen(scaled, size.0.clamp(1, max_dim));
+        let offscreen = self.offscreen.as_ref().expect("offscreen ensured above");
+
+        self.queue.write_buffer(
+            &self.uniform_buffer,
+            0,
+            bytemuck::bytes_of(&Uniforms::new(params, scaled)),
+        );
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("columns pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &offscreen.columns_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.columns_pipeline);
+            pass.set_bind_group(0, &self.columns_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("aurora pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &offscreen.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.aurora_pipeline);
+            pass.set_bind_group(0, &offscreen.aurora_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("upscale and land pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &offscreen.blit_bind_group, &[]);
+            pass.set_pipeline(&self.blit_pipeline);
+            pass.draw(0..6, 0..1);
+            pass.set_pipeline(&self.land_blit_pipeline);
+            pass.draw(0..6 * LAND_STRIPS, 0..1);
+        }
+    }
+
+    /// (Re)create the offscreen textures only when the size changes. `size`
+    /// is the offscreen size and `land_width` the target's width, which the
+    /// per-column texture is as wide as (the offscreen one is never wider).
+    fn ensure_offscreen(&mut self, size: (u32, u32), land_width: u32) {
+        let key = (size, land_width);
+        if self.offscreen.as_ref().map(|o| o.size) != Some(key) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("aurora offscreen"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: OFFSCREEN_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let columns = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("aurora columns"),
+                size: wgpu::Extent3d {
+                    width: land_width.max(size.0),
+                    height: COLUMN_ROWS,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLUMNS_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let columns_view = columns.create_view(&wgpu::TextureViewDescriptor::default());
+            let aurora_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("aurora bind group"),
+                layout: &self.aurora_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&columns_view),
+                    },
+                ],
+            });
+            let blit_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("blit bind group"),
+                layout: &self.blit_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&columns_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            self.offscreen = Some(Offscreen {
+                size: key,
+                view,
+                columns_view,
+                aurora_bind_group,
+                blit_bind_group,
+            });
+        }
+    }
+}
+
+fn fullscreen_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    format: wgpu::TextureFormat,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vertex_entry),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment_entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn land_strip_count_matches_the_shader() {
+        let declared = format!("const LAND_STRIPS: u32 = {LAND_STRIPS}u;");
+        assert!(SHADER.contains(&declared), "aurora.wgsl must declare `{declared}`");
+    }
+
+    #[test]
+    fn uniform_block_is_448_bytes() {
+        let size = std::mem::size_of::<Uniforms>();
+        assert_eq!(size, 448);
+        assert_eq!(size % 16, 0);
+    }
+}

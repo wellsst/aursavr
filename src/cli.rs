@@ -1,0 +1,126 @@
+/// How Windows launched the screensaver.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Mode {
+    /// `/s`: run full screen.
+    Run,
+    /// `/c`, no arguments, or anything unrecognised: show settings.
+    Configure,
+    /// `/p <hwnd>`: render into the preview window with this handle (> 0).
+    Preview(isize),
+}
+
+/// Parse the screensaver arguments (program name excluded).
+///
+/// Flags are case-insensitive and may start with `/` or `-`. A value may
+/// follow a colon (`/p:1234`) or be the next argument (`/p 1234`).
+pub fn parse_args(args: &[String]) -> Mode {
+    let Some(first) = args.first() else {
+        return Mode::Configure;
+    };
+    let lowered = first.to_lowercase();
+    let flag = lowered.trim_start_matches(['/', '-']);
+    let (name, inline_value) = match flag.split_once(':') {
+        Some((name, value)) => (name, Some(value)),
+        None => (flag, None),
+    };
+    match name {
+        "s" => Mode::Run,
+        "p" => inline_value
+            .or(args.get(1).map(String::as_str))
+            .and_then(|v| v.trim().parse::<isize>().ok())
+            // A window handle is never zero or negative.
+            .filter(|&h| h > 0)
+            .map_or(Mode::Configure, Mode::Preview),
+        _ => Mode::Configure,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Mode {
+        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        parse_args(&owned)
+    }
+
+    #[test]
+    fn s_flag_runs() {
+        assert_eq!(parse(&["/s"]), Mode::Run);
+    }
+
+    #[test]
+    fn uppercase_s_flag_runs() {
+        assert_eq!(parse(&["/S"]), Mode::Run);
+    }
+
+    #[test]
+    fn c_flag_configures() {
+        assert_eq!(parse(&["/c"]), Mode::Configure);
+    }
+
+    #[test]
+    fn c_flag_with_window_handle_configures() {
+        assert_eq!(parse(&["/c:1234"]), Mode::Configure);
+    }
+
+    #[test]
+    fn no_args_configures() {
+        assert_eq!(parse(&[]), Mode::Configure);
+    }
+
+    #[test]
+    fn p_flag_with_separate_handle_previews() {
+        assert_eq!(parse(&["/p", "1234"]), Mode::Preview(1234));
+    }
+
+    #[test]
+    fn p_flag_with_colon_handle_previews() {
+        assert_eq!(parse(&["/p:1234"]), Mode::Preview(1234));
+    }
+
+    #[test]
+    fn p_flag_without_handle_configures() {
+        assert_eq!(parse(&["/p"]), Mode::Configure);
+    }
+
+    #[test]
+    fn p_flag_with_non_numeric_handle_configures() {
+        assert_eq!(parse(&["/p", "abc"]), Mode::Configure);
+    }
+
+    #[test]
+    fn p_flag_with_zero_handle_configures() {
+        assert_eq!(parse(&["/p", "0"]), Mode::Configure);
+        assert_eq!(parse(&["/p:0"]), Mode::Configure);
+    }
+
+    #[test]
+    fn p_flag_with_negative_handle_configures() {
+        assert_eq!(parse(&["/p", "-5"]), Mode::Configure);
+        assert_eq!(parse(&["/p:-1"]), Mode::Configure);
+    }
+
+    #[test]
+    fn p_flag_with_overflowing_handle_configures() {
+        assert_eq!(parse(&["/p", "99999999999999999999"]), Mode::Configure);
+    }
+
+    #[test]
+    fn uppercase_p_with_colon_previews() {
+        assert_eq!(parse(&["/P:1234"]), Mode::Preview(1234));
+    }
+
+    #[test]
+    fn odd_input_configures_without_panicking() {
+        assert_eq!(parse(&[""]), Mode::Configure);
+        assert_eq!(parse(&["/"]), Mode::Configure);
+        assert_eq!(parse(&["/ä"]), Mode::Configure);
+        assert_eq!(parse(&["/\u{FFFD}"]), Mode::Configure);
+    }
+
+    #[test]
+    fn unknown_flag_configures() {
+        assert_eq!(parse(&["/zzz"]), Mode::Configure);
+    }
+}

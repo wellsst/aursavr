@@ -1,0 +1,33 @@
+[package]
+name = "aursavr"
+version = "0.1.0"
+edition = "2021"
+description = "An efficient aurora screensaver for Windows, drawn on the GPU with wgpu"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/wellsst/aursavr"
+readme = "README.md"
+keywords = ["screensaver", "aurora", "wgpu", "windows"]
+publish = false
+
+[lib]
+name = "aursavr"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aursavr"
+path = "src/main.rs"
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+pollster = "1.0.3"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+wgpu = "30"
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+png = "0.18.1"

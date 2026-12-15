@@ -1,0 +1,9 @@
+.env
+.DS_Store
+Thumbs.db
+*.log
+/target
+.codeagnt/
+.superpowers/
+.claude/
+docs/superpowers/

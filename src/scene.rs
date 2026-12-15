@@ -1,0 +1,423 @@
+//! What the renderer draws: the parameters of one frame of the scene.
+
+use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
+use crate::config::{Config, PaletteChoice};
+
+/// The landscape along the bottom of the screen. The first three names are
+/// kept from earlier versions so that saved configs still load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Horizon {
+    /// Rolling hills with scattered conifers.
+    Pines,
+    /// Two ranges of peaks in haze over low foothills.
+    Mountains,
+    /// An open snowfield under pale fells.
+    Flat,
+    /// Tall conifers crowding in from one side, a distant treeline beyond.
+    Forest,
+    /// A lake that faintly mirrors the sky, the aurora and its far shore.
+    Lake,
+}
+
+impl Horizon {
+    /// Every horizon, in the order the settings window lists them.
+    pub const ALL: [Horizon; 5] =
+        [Horizon::Pines, Horizon::Forest, Horizon::Lake, Horizon::Mountains, Horizon::Flat];
+}
+
+/// How much work the aurora renderer does (SPIKE: experimental).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Realism {
+    /// The cheap per-column curtains.
+    Efficient,
+    /// Separate patches of aurora in a 3D sky.
+    #[default]
+    Realistic,
+}
+
+/// How the Realistic aurora moves across the sky. Efficient ignores it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dance {
+    /// A few slow, smooth, faint patches.
+    #[default]
+    Calm,
+    /// Patches that each sweep, curl or pulse on their own.
+    Rolling,
+    /// Two faint patches idle through quiet spells; then a burst flares up
+    /// across the sky and fades.
+    Substorm,
+}
+
+/// How much the Realistic aurora may cost: more patches and finer rays for
+/// more GPU. Efficient ignores it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    /// One patch fewer than Standard, and soft rays with no fine ones.
+    Light,
+    #[default]
+    Standard,
+    /// One patch more than Standard, and a finer set of rays among them.
+    Rich,
+}
+
+impl Detail {
+    /// Every level, cheapest first.
+    pub const ALL: [Detail; 3] = [Detail::Light, Detail::Standard, Detail::Rich];
+}
+
+/// How the foreground conifers are drawn in the Realistic look. Efficient
+/// ignores it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TreeShape {
+    /// Smooth, near-symmetric cones.
+    Simple,
+    /// Stepped, drooping boughs, ragged tips, and a mix of narrow and full
+    /// trees.
+    #[default]
+    Natural,
+}
+
+impl TreeShape {
+    /// Every shape, simplest first.
+    pub const ALL: [TreeShape; 2] = [TreeShape::Simple, TreeShape::Natural];
+}
+
+/// How much the aurora lights the land in the Realistic look: a rim of its
+/// colour along the near trees and mist at the base of each layer. Efficient
+/// ignores it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TreeLight {
+    /// Flat colour.
+    Off,
+    #[default]
+    Soft,
+    /// A stronger and a little wider rim, and thicker mist.
+    Rich,
+}
+
+impl TreeLight {
+    /// Every level, cheapest first.
+    pub const ALL: [TreeLight; 3] = [TreeLight::Off, TreeLight::Soft, TreeLight::Rich];
+}
+
+/// Everything the aurora shader needs to draw one frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneParams {
+    pub realism: Realism,
+    pub dance: Dance,
+    pub detail: Detail,
+    pub tree_shape: TreeShape,
+    pub tree_light: TreeLight,
+    /// Seconds of animation time (already scaled by aurora speed).
+    pub time: f32,
+    /// Per-screen random seed; changes the curtain layout and stars.
+    pub seed: u32,
+    /// Aurora colours by height: [lower fringe, main body, upper fringe], linear 0..1.
+    pub palette: [[f32; 3]; 3],
+    /// Overall brightness multiplier, around 1.0.
+    pub brightness: f32,
+    /// Curtain strength and waviness, 0..1.
+    pub intensity: f32,
+    /// Fraction of the starfield shown, 0..1.
+    pub star_density: f32,
+    pub horizon: Horizon,
+    /// Camera pan offset in screen heights (x, y).
+    pub camera: [f32; 2],
+    /// How far the viewpoint has travelled along the landscape, in screen
+    /// heights of the nearest ground (see [`pan_offset`]).
+    pub pan: f32,
+    /// The near land's place on the ground: it holds still on the stretch at
+    /// offset `near_from` (screen heights) and fades to the one at `near_to`
+    /// as `near_fade` goes from 0 to 1 (see [`foreground_stretch`]).
+    pub near_from: f32,
+    pub near_to: f32,
+    pub near_fade: f32,
+}
+
+// Preset palettes, [lower fringe, main curtain body, upper fringe].
+// These are *linear* colours: the shader adds them up, tone maps, and only
+// then gamma-encodes. Custom colours from the config are sRGB swatches,
+// decoded to linear in `palette_colors`.
+const CLASSIC: [[f32; 3]; 3] = [
+    [0.30, 1.00, 0.30], // lower fringe: bright green
+    [0.10, 0.80, 0.50], // body: teal-green
+    [0.60, 0.15, 0.80], // upper fringe: purple/magenta
+];
+const ALL_GREEN: [[f32; 3]; 3] = [
+    [0.45, 1.00, 0.25], // lower fringe: yellow-green
+    [0.12, 0.85, 0.30], // body: green
+    [0.05, 0.55, 0.35], // upper fringe: deep green
+];
+const BLUE_TEAL: [[f32; 3]; 3] = [
+    [0.15, 0.90, 0.95], // lower fringe: cyan
+    [0.05, 0.65, 0.70], // body: teal
+    [0.10, 0.20, 0.85], // upper fringe: deep blue
+];
+
+fn palette_colors(choice: PaletteChoice) -> [[f32; 3]; 3] {
+    match choice {
+        PaletteChoice::Classic => CLASSIC,
+        PaletteChoice::AllGreen => ALL_GREEN,
+        PaletteChoice::BlueTeal => BLUE_TEAL,
+        // The user's swatch is sRGB-encoded; the shader sums colours in linear
+        // light (and encodes with gamma 2.2), so decode with the same 2.2.
+        PaletteChoice::Custom(c) => c.map(|rgb| rgb.map(|v| (f32::from(v) / 255.0).powf(2.2))),
+    }
+}
+
+/// Animation seconds are wrapped at one day so the f32 handed to the shader
+/// stays small enough to keep its precision. Noise is not periodic, so the
+/// scene jumps once, roughly every 24 hours of uptime at speed 1.
+const TIME_WRAP: f64 = 86_400.0;
+
+/// Builds the parameters for one frame from a config.
+///
+/// `t` is wall-clock seconds since start; it is scaled by `cfg.speed` and
+/// wrapped at [`TIME_WRAP`] in f64 before narrowing to f32. The config is
+/// clamped first, so any `Config` is safe to pass.
+pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
+    let cfg = (*cfg).clamped();
+    let t = if t.is_finite() { f64::from(t) } else { 0.0 };
+    let mut time = (t * f64::from(cfg.speed)).rem_euclid(TIME_WRAP) as f32;
+    if time >= TIME_WRAP as f32 {
+        // Narrowing to f32 can round a value just under the wrap up to it.
+        time = 0.0;
+    }
+    let (camera, pan, near) = if cfg.camera_enabled {
+        (
+            camera_offset(t as f32, cfg.camera_speed, seed),
+            pan_offset(t as f32, cfg.camera_speed, seed),
+            foreground_stretch(t as f32, cfg.camera_speed, seed),
+        )
+    } else {
+        ([0.0, 0.0], 0.0, Stretch { from: 0.0, to: 0.0, fade: 0.0 })
+    };
+    SceneParams {
+        realism: cfg.realism,
+        dance: cfg.dance,
+        detail: cfg.detail,
+        tree_shape: cfg.tree_shape,
+        tree_light: cfg.tree_light,
+        time,
+        seed,
+        palette: palette_colors(cfg.palette),
+        brightness: cfg.brightness,
+        intensity: cfg.intensity,
+        star_density: cfg.star_density,
+        horizon: cfg.horizon,
+        camera,
+        pan,
+        near_from: near.from,
+        near_to: near.to,
+        near_fade: near.fade,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Config {
+        Config::default()
+    }
+
+    #[test]
+    fn camera_off_gives_zero() {
+        let c = Config { camera_enabled: false, ..cfg() };
+        assert_eq!(scene_params(&c, 500.0, 1).camera, [0.0, 0.0]);
+        assert_eq!(scene_params(&c, 500.0, 1).pan, 0.0);
+    }
+
+    #[test]
+    fn camera_on_moves() {
+        let c = Config { camera_enabled: true, ..cfg() };
+        assert_ne!(scene_params(&c, 500.0, 1).camera, [0.0, 0.0]);
+        assert_ne!(scene_params(&c, 500.0, 1).pan, 0.0);
+        assert_ne!(scene_params(&c, 500.0, 1).pan, scene_params(&c, 560.0, 1).pan);
+    }
+
+    #[test]
+    fn camera_speed_zero_gives_zero() {
+        let c = Config { camera_speed: 0.0, ..cfg() };
+        assert_eq!(scene_params(&c, 500.0, 1).camera, [0.0, 0.0]);
+        assert_eq!(scene_params(&c, 500.0, 1).pan, 0.0);
+    }
+
+    #[test]
+    fn camera_off_holds_the_foreground_still() {
+        let c = Config { camera_enabled: false, ..cfg() };
+        let p = scene_params(&c, 500.0, 1);
+        assert_eq!((p.near_from, p.near_to, p.near_fade), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn camera_speed_zero_holds_the_foreground_still() {
+        let c = Config { camera_speed: 0.0, ..cfg() };
+        let p = scene_params(&c, 500.0, 1);
+        assert_eq!((p.near_from, p.near_to, p.near_fade), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn camera_on_dissolves_eventually() {
+        let c = cfg();
+        let first = scene_params(&c, 0.0, 1);
+        assert_eq!((first.near_from, first.near_fade), (0.0, 0.0));
+        assert!(
+            (0..2000).any(|t| scene_params(&c, t as f32, 1).near_fade > 0.0),
+            "no dissolve in 2000 s"
+        );
+    }
+
+    #[test]
+    fn tree_settings_map_through_and_default_to_natural_and_soft() {
+        assert_eq!((cfg().tree_shape, cfg().tree_light), (TreeShape::Natural, TreeLight::Soft));
+        for (s, l) in [(TreeShape::Simple, TreeLight::Off), (TreeShape::Natural, TreeLight::Rich)] {
+            let c = Config { tree_shape: s, tree_light: l, ..cfg() };
+            let p = scene_params(&c, 0.0, 1);
+            assert_eq!((p.tree_shape, p.tree_light), (s, l));
+        }
+    }
+
+    #[test]
+    fn every_detail_maps_through_and_standard_is_the_default() {
+        assert_eq!(cfg().detail, Detail::Standard);
+        for d in Detail::ALL {
+            let c = Config { detail: d, ..cfg() };
+            assert_eq!(scene_params(&c, 0.0, 1).detail, d);
+        }
+    }
+
+    #[test]
+    fn time_scales_with_speed() {
+        let c = Config { speed: 2.0, ..cfg() };
+        assert!((scene_params(&c, 10.0, 1).time - 20.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn time_wraps_and_stays_finite() {
+        for speed in [0.1, 1.0, 3.0] {
+            let c = Config { speed, ..cfg() };
+            for t in [1e9, 4e9, 1e30, f32::MAX] {
+                let v = scene_params(&c, t, 1).time;
+                assert!(v.is_finite() && (0.0..86400.0).contains(&v), "t={t} v={v}");
+            }
+        }
+    }
+
+    #[test]
+    fn time_never_rounds_up_to_the_wrap() {
+        // -1e-30 rem_euclid 86400 is just under 86400 in f64 and rounds to
+        // exactly 86400.0 in f32; the guard must fold it back to 0.
+        let c = Config { speed: 1.0, ..cfg() };
+        let time = scene_params(&c, -1e-30, 1).time;
+        assert!((0.0..86400.0).contains(&time), "time={time}");
+    }
+
+    #[test]
+    fn nonfinite_inputs_are_safe() {
+        let c = Config { speed: f32::NAN, brightness: f32::NAN, ..cfg() };
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0] {
+            let p = scene_params(&c, t, 1);
+            assert!(p.time.is_finite() && (0.0..86400.0).contains(&p.time));
+            assert!(p.camera.iter().all(|v| v.is_finite()));
+            assert!(p.brightness.is_finite());
+        }
+    }
+
+    #[test]
+    fn fields_map_from_config_and_clamp() {
+        let c = Config {
+            brightness: 9.0,
+            intensity: 0.5,
+            star_density: 0.25,
+            horizon: Horizon::Mountains,
+            realism: Realism::Realistic,
+            dance: Dance::Substorm,
+            ..cfg()
+        };
+        let p = scene_params(&c, 0.0, 77);
+        assert_eq!(p.realism, Realism::Realistic);
+        assert_eq!(p.dance, Dance::Substorm);
+        assert_eq!(p.brightness, 2.0); // clamped
+        assert_eq!(p.intensity, 0.5);
+        assert_eq!(p.star_density, 0.25);
+        assert_eq!(p.horizon, Horizon::Mountains);
+        assert_eq!(p.seed, 77);
+    }
+
+    #[test]
+    fn every_horizon_maps_through() {
+        for h in Horizon::ALL {
+            let c = Config { horizon: h, ..cfg() };
+            assert_eq!(scene_params(&c, 0.0, 1).horizon, h);
+        }
+        // No horizon is listed twice.
+        for (i, a) in Horizon::ALL.iter().enumerate() {
+            assert!(!Horizon::ALL[i + 1..].contains(a), "{a:?} listed twice");
+        }
+    }
+
+    #[test]
+    fn custom_palette_converts_u8() {
+        let c = Config {
+            palette: PaletteChoice::Custom([[255, 0, 128], [0, 0, 0], [255, 255, 255]]),
+            ..cfg()
+        };
+        let p = scene_params(&c, 0.0, 1).palette;
+        // sRGB swatch decoded to linear: 255 -> 1.0, 0 -> 0.0, 128 -> ~0.2195.
+        assert_eq!(p[0][0], 1.0);
+        assert_eq!(p[0][1], 0.0);
+        assert!((p[0][2] - 0.2195).abs() < 1e-3, "{}", p[0][2]);
+        assert_eq!(p[1], [0.0, 0.0, 0.0]);
+        assert_eq!(p[2], [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn presets_are_valid_and_distinct() {
+        let get = |palette| scene_params(&Config { palette, ..cfg() }, 0.0, 1).palette;
+        let sets = [
+            get(PaletteChoice::Classic),
+            get(PaletteChoice::AllGreen),
+            get(PaletteChoice::BlueTeal),
+        ];
+        for s in &sets {
+            for c in s.iter().flatten() {
+                assert!((0.0..=1.0).contains(c));
+            }
+        }
+        assert_ne!(sets[0], sets[1]);
+        assert_ne!(sets[0], sets[2]);
+        assert_ne!(sets[1], sets[2]);
+    }
+
+    #[test]
+    fn classic_is_green_base_purple_top() {
+        let p = scene_params(&cfg(), 0.0, 1).palette;
+        // Base: green dominant. Top fringe: red and blue both above green.
+        assert!(p[0][1] > p[0][0] && p[0][1] > p[0][2]);
+        assert!(p[1][1] > p[1][0] && p[1][1] > p[1][2]);
+        assert!(p[2][0] > p[2][1] && p[2][2] > p[2][1]);
+    }
+
+    #[test]
+    fn all_green_is_green_dominant() {
+        let c = Config { palette: PaletteChoice::AllGreen, ..cfg() };
+        for col in scene_params(&c, 0.0, 1).palette {
+            assert!(col[1] > col[0] && col[1] > col[2]);
+        }
+    }
+
+    #[test]
+    fn blue_teal_has_no_red_dominance() {
+        let c = Config { palette: PaletteChoice::BlueTeal, ..cfg() };
+        for col in scene_params(&c, 0.0, 1).palette {
+            assert!(col[0] < col[1].max(col[2]));
+        }
+    }
+}
