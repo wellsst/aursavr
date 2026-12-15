@@ -298,7 +298,13 @@ impl SaverApp {
             }
         }));
         let flag = failed.clone();
-        device.set_device_lost_callback(move |_reason, _msg| flag.store(true, Ordering::Relaxed));
+        device.set_device_lost_callback(move |reason, msg| {
+            flag.store(true, Ordering::Relaxed);
+            // `Destroyed` is a deliberate teardown, not a failure worth logging.
+            if reason == wgpu::DeviceLostReason::Unknown {
+                log_line(&format!("aursavr: GPU device lost: {msg}"));
+            }
+        });
 
         let shared = SharedGpu { instance, adapter, device, queue, failed };
         for (screen, surface) in self.screens.iter_mut().zip(surfaces) {
@@ -523,13 +529,20 @@ fn open_window(
     Ok(Some(window))
 }
 
+/// Whether a keyboard event ends the saver: a real key press does. Releases do
+/// not, and neither do synthetic presses, which winit injects for keys that
+/// were already held when a window gained focus.
+fn key_exits(state: ElementState, is_synthetic: bool) -> bool {
+    state == ElementState::Pressed && !is_synthetic
+}
+
 /// Why `event` should end the saver, or `None` if it should not. Mouse
 /// movement is not handled here (see [`should_exit_on_mouse`]).
 pub fn exit_reason(event: &WindowEvent) -> Option<&'static str> {
     match event {
         // Synthetic presses are keys already held when a window gains focus.
-        WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
-            if event.state == ElementState::Pressed =>
+        WindowEvent::KeyboardInput { event, is_synthetic, .. }
+            if key_exits(event.state, *is_synthetic) =>
         {
             Some("key")
         }
@@ -680,6 +693,17 @@ mod tests {
     use super::*;
     use winit::dpi::PhysicalPosition;
     use winit::event::{DeviceId, MouseButton, MouseScrollDelta, Touch, TouchPhase};
+
+    #[test]
+    fn only_a_real_key_press_exits() {
+        use winit::event::ElementState::{Pressed, Released};
+        assert!(key_exits(Pressed, false));
+        // A release does not end the saver (the key may have been held on entry).
+        assert!(!key_exits(Released, false));
+        // Synthetic presses are keys already held when a window gains focus.
+        assert!(!key_exits(Pressed, true));
+        assert!(!key_exits(Released, true));
+    }
 
     #[test]
     fn no_exit_during_grace_period_even_for_a_big_move() {
