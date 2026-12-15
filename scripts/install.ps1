@@ -8,7 +8,7 @@ Per-user by default (no admin): copies target\release\aursavr.exe to
 SCRNSAVE.EXE at it. Running it again overwrites the previous install.
 
 .PARAMETER NoBuild
-Skip `cargo build --release` and use the existing target\release\aursavr.exe.
+Skip `cargo build --release --locked` and use the existing target\release\aursavr.exe.
 Implied when aursavr.exe sits next to this script (the release zip layout).
 
 .PARAMETER Timeout
@@ -106,9 +106,13 @@ if (-not $NoBuild) {
         if ($DryRun) { Write-Host 'warning: cargo was not found on PATH; a real run would fail here.' }
         else { Fail 'cargo was not found on PATH. Install the Rust toolchain from https://rustup.rs, or build elsewhere and use -NoBuild.' }
     }
-    Write-Host "${prefix}run: cargo build --release --manifest-path `"$repoRoot\Cargo.toml`""
+    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'Cargo.toml') -PathType Leaf)) {
+        $why = "there is no aursavr.exe next to this script and no source checkout above it (no Cargo.toml in $repoRoot). If this is an unzipped release, it is missing aursavr.exe; download it again."
+        if ($DryRun) { Write-Host "warning: $why" } else { Fail $why }
+    }
+    Write-Host "${prefix}run: cargo build --release --locked --manifest-path `"$repoRoot\Cargo.toml`""
     if (-not $DryRun) {
-        & cargo build --release --manifest-path (Join-Path $repoRoot 'Cargo.toml')
+        & cargo build --release --locked --manifest-path (Join-Path $repoRoot 'Cargo.toml')
         if ($LASTEXITCODE -ne 0) { Fail "cargo build failed (exit code $LASTEXITCODE)." }
     }
 }
