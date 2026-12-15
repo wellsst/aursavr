@@ -2,7 +2,9 @@
 
 An efficient aurora screensaver for Windows.
 
-![Aurora curtains over a mountain ridge](https://raw.githubusercontent.com/wellsst/aursavr/main/docs/images/mountains.png)
+![Aurora curtains drifting over a mountain ridge, in a time-lapse](https://raw.githubusercontent.com/wellsst/aursavr/main/docs/images/aurora.gif)
+
+*A time-lapse at about six times real speed, with the Realistic look and the Rolling aurora dance. The default Calm dance is much subtler.*
 
 It draws aurora over a starfield and a layered landscape horizon (pines, forest edge, lake shore, mountains or a flat snowfield). It is a single `.scr` written in Rust, rendered on the GPU with [wgpu](https://wgpu.rs), and built to cost as little as it can.
 
