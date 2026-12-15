@@ -7,3 +7,5 @@ Thumbs.db
 .superpowers/
 .claude/
 docs/superpowers/
+/target-release/
+/dist/
