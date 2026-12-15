@@ -39,7 +39,7 @@ Get-Content err.txt                               # screens, backend, fps, frame
 
 ### Headless bench (for comparing renderer changes)
 
-`cargo run --release --example bench -- [seconds] [fps] [scale] [WxH ...]` renders into offscreen targets (default 3440x1440 and 1920x1080, budgeted as the saver does) at an exact frame rate, with no window and no present. Sample its process with the same counters. Its frame rate is exact and nothing outside the process can throttle it, so it is the stable way to compare shader or renderer changes. It leaves out the present cost, so it reads lower than the real saver.
+`cargo run --release --example bench -- [seconds] [fps] [scale] [WxH ...]` renders into offscreen targets (default 3440x1440 and 1920x1080, budgeted as the saver does) at an exact frame rate, with no window and no present. Sample its process with the same counters. Its frame rate is exact and nothing outside the process can throttle it, so it is the stable way to compare shader or renderer changes. It leaves out the present cost, so it reads lower than the real saver. It follows the config defaults, so it benches the Realistic look: set `AURSAVR_REALISM=0` to bench Efficient, and `AURSAVR_DANCE=0|1|2` (Calm, Rolling, Substorm) to pick the Realistic motion style.
 
 ## Caveats
 
@@ -53,15 +53,15 @@ Get-Content err.txt                               # screens, backend, fps, frame
 
 Measured on 2026-12-12 on the reference machine: Intel Core i9-13900HK with Intel Iris Xe (Vulkan backend). The displays are a **3440×1440 (59 Hz) primary and a 1920×1080 secondary**, not the single 1080p screen the spec assumed. Release builds, default config unless noted. The idle machine's 3D engine reads about 0.5–0.9% in total.
 
-"Before" is commit `84b74d9` (end of Task 9). "After" is the build with the Task 10 changes: lossless shader gates, the per-column pre-pass and the 1080p pixel budget.
+These runs are of the **Efficient look**, which was the only look at the time (Realistic came later), and they predate the crisp land below, so today's Efficient figure is about 3.5 to 4 points higher. "Before" is the build before three changes, and "After" is the build with them: lossless shader gates, the per-column pre-pass and the 1080p pixel budget.
 
 ### Real saver, GPU (3D engine) and CPU for `aursavr.exe`
 
 | Config | Before | After | Delivered fps per screen | CPU | Conditions |
 | --- | --- | --- | --- | --- | --- |
-| Default (30 fps, scale 0.5), both screens | 26.0% (1 run) | 12.4–13.3% (4 runs of about 20 s, after a 5 s settle) | 29.6 | 0.25–0.28% | unlocked, `Fifo` |
+| Efficient, defaults (30 fps, scale 0.5), both screens | 26.0% (1 run) | 12.4–13.3% (4 runs of about 20 s, after a 5 s settle) | 29.6 | 0.25–0.28% | unlocked, `Fifo` |
 | No aurora at all (blit + present only) | 8.2% | – | 29.6 | 0.27% | unlocked, `Fifo` |
-| Default, both screens | 30.2–35.7% | 10.7–11.7% | about 25 | 0.16–0.23% | locked, no-vsync stand-in, 3 × 30 s |
+| Efficient, defaults, both screens | 30.2–35.7% | 10.7–11.7% | about 25 | 0.16–0.23% | locked, no-vsync stand-in, 3 × 30 s |
 | `blank_secondary = true` | – | 5.0–8.1% | about 24 (1 screen) | 0.09–0.14% | locked, no-vsync, 3 × 30 s |
 | Battery profile (`fps_cap = 15`, scale 0.35) | – | 2.8–3.1% | about 7.7 (cap 15) | 0.06–0.08% | locked, no-vsync, 3 × 30 s |
 | `fps_cap = 20` | – | 6.2–6.4% (2 valid runs) | about 14 (cap 20) | 0.12–0.16% | locked, no-vsync |
@@ -74,7 +74,7 @@ While the session was locked, runs at caps below 30 delivered well under their c
 
 | Build | 30 fps, scale 0.5 |
 | --- | --- |
-| Before (`84b74d9`) | 36% |
+| Before | 36% |
 | + skip horizon and ray work where it cannot show (lossless) | 23% |
 | + per-column pre-pass (lossless) | 13% |
 | + 1080p pixel budget | 10.4–10.8% |
@@ -85,15 +85,15 @@ The final build reads 3.4% at 15 fps / scale 0.5 and 2.8% for the battery profil
 ### Verdict
 
 - **CPU** is well inside the target, at 0.3% or less.
-- **GPU on mains** misses the target on this two-monitor ultrawide setup: about 12–13% at the default 30 fps, down from 26–36%.
+- **GPU on mains** misses the target on this two-monitor ultrawide setup: about 12–13% for the Efficient look at 30 fps in the 2026-12-12 runs, down from 26–36% (the crisp land below raised this to about 17%, and the Realistic default is about 21%).
   - The floor alone is about 8% at 30 fps. That is presenting two swapchains (about 4%) plus the full-resolution upscale (about 3%). So no shader change can reach 5% at 30 fps on these displays.
-- **GPU on battery** (15 fps) is near the target. **A single 1080p screen** at 30 fps is about 5% of rendering on the bench, plus its present.
+- **GPU on battery** (15 fps, Efficient look) is near the target. **A single 1080p screen** at 30 fps is about 5% of rendering on the bench, plus its present.
 
 ### Crisp land (2026-12-14)
 
 The land was drawn at the screen's own resolution instead of upscaled with the sky. Both monitors, 30 fps, mains, full-screen, three runs each with the first (warm-up) arm dropped, old and new alternating in one session, about 59 frames/s delivered in total:
 
-| Look | Before (`c472acf`) | After (`48c27cc`) |
+| Look | Before (land upscaled with the sky) | After (land at full resolution) |
 | --- | --- | --- |
 | Efficient | 13.3% (13.8, 13.6, 12.5) | 16.8% (17.1, 17.9, 15.5) |
 | Realistic (Calm, Standard) | 17.3% (17.0, 18.5, 16.5) | 20.6% (20.7, 21.0, 20.1) |

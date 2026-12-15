@@ -2,29 +2,36 @@
 
 An efficient aurora screensaver for Windows.
 
-![Aurora curtains over a mountain ridge](docs/images/mountains.png)
+![Aurora curtains over a mountain ridge](https://raw.githubusercontent.com/wellsst/aursavr/main/docs/images/mountains.png)
 
 It draws aurora over a starfield and a layered landscape horizon (pines, forest edge, lake shore, mountains or a flat snowfield). It is a single `.scr` written in Rust, rendered on the GPU with [wgpu](https://wgpu.rs), and built to cost as little as it can.
 
-![Aurora over a lake](docs/images/lake.png)
+![Aurora over a lake](https://raw.githubusercontent.com/wellsst/aursavr/main/docs/images/lake.png)
 
 ## Install
 
-Download the latest zip from [Releases](https://github.com/wellsst/aursavr/releases), unzip it, and in PowerShell run:
+Download the latest zip from [Releases](https://github.com/wellsst/aursavr/releases). Before unzipping, right-click the zip, choose Properties and tick **Unblock** if it is offered, or SmartScreen may block the saver. Then open PowerShell in the unzipped folder and run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-It installs for the current user only (no admin) and makes aursavr your screensaver. Try it with `%LOCALAPPDATA%\aursavr\aursavr.scr /s`; any key or mouse movement exits. Settings open from Screen Saver Settings, or with `aursavr.scr /c`.
+It installs for the current user only (no admin) and makes aursavr your screensaver. Try it, and open its settings, with:
 
-The binary is not code-signed, so Windows SmartScreen may warn the first time you run it. See [docs/INSTALL.md](docs/INSTALL.md) for details, uninstalling and troubleshooting, or to build it yourself.
+```powershell
+& "$env:LOCALAPPDATA\aursavr\aursavr.scr" /s    # any key or mouse movement exits
+& "$env:LOCALAPPDATA\aursavr\aursavr.scr" /c    # settings, with a live preview
+```
+
+To uninstall, run `powershell -ExecutionPolicy Bypass -File uninstall.ps1` from the same folder. Your settings in `%APPDATA%\aursavr` are kept.
+
+The binary is not code-signed, so Windows SmartScreen may warn the first time you run it. See [docs/INSTALL.md](https://github.com/wellsst/aursavr/blob/main/docs/INSTALL.md) for details, troubleshooting, and the `-System` install, or to build it yourself.
 
 Needs Windows 10 or 11 and a GPU with Vulkan or DirectX 12 drivers. Without one it shows black screens that still exit on input, and says why in `%APPDATA%\aursavr\aursavr.log`.
 
 ## What it does
 
-- **Two looks.** *Realistic* (the default) draws up to four independent aurora islands in a 3D sky, each born, drifting, curling and fading on its own timeline, with the aurora lighting the trees. *Efficient* is the cheap per-column look. On battery, Realistic is drawn as Efficient at a lower frame rate and resolution.
+- **Two looks.** *Realistic* (the default) draws up to five independent aurora islands in a 3D sky, each born, drifting, curling and fading on its own timeline, with the aurora lighting the trees. *Efficient* is the cheap per-column look. On battery, Realistic is drawn as Efficient at a lower frame rate and resolution.
 - **A slow camera.** The sky and the far and middle land layers drift. The nearest trees stand still and now and then cross-fade to a new stretch of ground.
 - **One aurora per monitor**, or blank the secondary monitors.
 - **Settings** in a window with a live preview: palette (including custom colours), brightness, star density, horizon, aurora dance and detail, tree shape and light, motion and performance. They are stored in `%APPDATA%\aursavr\config.toml`.
@@ -38,23 +45,23 @@ Measured as the process's GPU (3D engine) and CPU share on an Intel Core i9-1390
 | Efficient | about 17% | about 0.3% |
 | Realistic (default) | about 21% | about 0.3% |
 
-A newer or discrete GPU will read lower. How these were measured, and the caveats, are in [docs/MEASURING.md](docs/MEASURING.md); what the project is aiming for is in [docs/SPEC.md](docs/SPEC.md).
+A newer or discrete GPU will read lower. How these were measured, and the caveats, are in [docs/MEASURING.md](https://github.com/wellsst/aursavr/blob/main/docs/MEASURING.md); what the project is aiming for is in [docs/SPEC.md](https://github.com/wellsst/aursavr/blob/main/docs/SPEC.md). The original goal for the Efficient look (about 5% GPU) is not met on these two large displays; the figures above are what it costs today.
 
 ## Build from source
 
 You need the Rust toolchain from <https://rustup.rs>.
 
 ```powershell
-cargo build --release          # target\release\aursavr.exe
-cargo test                     # unit tests and headless GPU render tests
-scripts\install.ps1            # build and install for the current user
+cargo build --release --locked   # target\release\aursavr.exe
+cargo test --locked              # unit tests and headless GPU render tests
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # build and install for the current user
 ```
 
-`cargo run --release -- /s` runs the saver full-screen and `-- /c` opens settings. [CLAUDE.md](CLAUDE.md) has the working notes: the rendering gotchas, how to measure, and the project's conventions.
+`cargo run --release -- /s` runs the saver full-screen and `-- /c` opens settings. [CLAUDE.md](https://github.com/wellsst/aursavr/blob/main/CLAUDE.md) has the working notes: the rendering gotchas, how to measure, and the project's conventions.
 
 ## Contributing
 
-Issues and pull requests are welcome. Efficiency is a feature here: a change that makes the saver cost more should say by how much, measured the way [docs/MEASURING.md](docs/MEASURING.md) describes.
+Issues and pull requests are welcome. Efficiency is a feature here: a change that makes the saver cost more should say by how much, measured the way [docs/MEASURING.md](https://github.com/wellsst/aursavr/blob/main/docs/MEASURING.md) describes.
 
 ## License
 
