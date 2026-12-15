@@ -2,7 +2,8 @@
 //!
 //! These need a GPU adapter. If none is available (for example on a CI box
 //! with no GPU and no software fallback), each test prints a skip message and
-//! passes.
+//! passes, unless `AURSAVR_REQUIRE_GPU=1` is set, which makes that a failure.
+//! `WGPU_BACKEND` picks the backend, as it does for the saver.
 
 use aursavr::render::Renderer;
 use aursavr::scene::{Horizon, SceneParams};
@@ -38,8 +39,17 @@ struct Gpu {
     queue: wgpu::Queue,
 }
 
+/// True when `AURSAVR_REQUIRE_GPU` is set (and not `0`): a missing adapter or
+/// device then fails the test instead of skipping it, so a CI run on a
+/// machine without a GPU cannot pass while checking nothing.
+fn gpu_required() -> bool {
+    std::env::var_os("AURSAVR_REQUIRE_GPU").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// The GPU for a test, or `None` to skip it. `WGPU_BACKEND` is honoured.
 fn gpu() -> Option<Gpu> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         ..Default::default()
@@ -53,19 +63,26 @@ fn gpu() -> Option<Gpu> {
     let adapter = match adapter {
         Ok(a) => a,
         Err(e) => {
+            assert!(!gpu_required(), "AURSAVR_REQUIRE_GPU is set but no wgpu adapter is available: {e}");
             eprintln!("SKIP: no wgpu adapter available ({e}); render tests not run");
             return None;
         }
     };
     let info = adapter.get_info();
     eprintln!("render test adapter: {} ({:?})", info.name, info.backend);
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("aursavr test device"),
         required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
         ..Default::default()
-    }))
-    .expect("request_device failed");
-    Some(Gpu { device, queue })
+    }));
+    match device {
+        Ok((device, queue)) => Some(Gpu { device, queue }),
+        Err(e) => {
+            assert!(!gpu_required(), "AURSAVR_REQUIRE_GPU is set but request_device failed: {e}");
+            eprintln!("SKIP: request_device failed ({e}); render tests not run");
+            None
+        }
+    }
 }
 
 /// Render one frame at W x H into an Rgba8Unorm texture and return tightly
