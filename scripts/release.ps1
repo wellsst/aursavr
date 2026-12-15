@@ -89,7 +89,8 @@ $zip = Join-Path $dist "$name.zip"
 Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
-"$hash  $name.zip" | Set-Content -Encoding ascii -LiteralPath "$zip.sha256"
+# LF line ending, no BOM, so `sha256sum -c` accepts it on any system.
+[IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n")
 
 Write-Host ''
 Write-Host "Built: $zip"
