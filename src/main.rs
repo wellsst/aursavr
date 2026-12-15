@@ -12,14 +12,14 @@ fn main() {
         std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let result = match parse_args(&args) {
         Mode::Configure => {
-            aursavr::settings::run_settings(Config::load_from(&Config::default_path()))
+            aursavr::settings::run_settings(Config::load())
         }
         #[cfg(windows)]
         Mode::Preview(hwnd) => aursavr::preview::run_preview(hwnd),
         #[cfg(not(windows))]
         Mode::Preview(_) => Err("the /p preview is Windows-only".into()),
         #[cfg(windows)]
-        Mode::Run => aursavr::saver::run(Config::load_from(&Config::default_path())),
+        Mode::Run => aursavr::saver::run(Config::load()),
         #[cfg(not(windows))]
         Mode::Run => Err("the full-screen saver is Windows-only".into()),
     };

@@ -39,7 +39,7 @@ pub fn run_preview(parent_hwnd: isize) -> Result<(), Error> {
     if !parent_alive(parent) {
         return Err(format!("/p window handle {parent_hwnd} is not a window").into());
     }
-    let cfg = Config::load_from(&Config::default_path());
+    let cfg = Config::load();
     let event_loop = EventLoop::new()?;
     let mut app = PreviewApp {
         parent,

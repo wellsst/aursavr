@@ -105,21 +105,51 @@ impl Config {
     /// corrupt file yields defaults, and a file with some invalid fields keeps
     /// the valid ones. Unknown keys are ignored. The result is clamped.
     pub fn load_from(path: &Path) -> Config {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Config::default();
+        Config::load_checked(path).0
+    }
+
+    /// Loads the config at [`Config::default_path`], noting in the log file
+    /// anything that made it fall back to defaults.
+    pub fn load() -> Config {
+        let (config, warning) = Config::load_checked(&Config::default_path());
+        if let Some(warning) = warning {
+            crate::log::log_line(&format!("aursavr: {warning}"));
+        }
+        config
+    }
+
+    /// As [`Config::load_from`], plus a warning when the file exists but could
+    /// not be used in full: unreadable, not TOML (all defaults), or with fields
+    /// whose values were invalid (those fields default, the rest are kept).
+    /// A missing file is normal and gives no warning.
+    pub fn load_checked(path: &Path) -> (Config, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
+            Err(e) => {
+                let warning = format!("cannot read {}: {e}; using defaults", path.display());
+                return (Config::default(), Some(warning));
+            }
         };
-        let Ok(table) = text.parse::<toml::Table>() else {
-            return Config::default();
+        let table = match text.parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(e) => {
+                let warning =
+                    format!("{} is not valid TOML ({}); using defaults", path.display(), e.message());
+                return (Config::default(), Some(warning));
+            }
         };
 
         let mut c = Config::default();
+        let mut invalid: Vec<&str> = Vec::new();
         // Each present key is deserialized on its own, so one bad value only
         // costs that field its default.
         macro_rules! take {
             ($($field:ident),* $(,)?) => {$(
                 if let Some(v) = table.get(stringify!($field)) {
-                    if let Ok(v) = v.clone().try_into() {
-                        c.$field = v;
+                    match v.clone().try_into() {
+                        Ok(v) => c.$field = v,
+                        Err(_) => invalid.push(stringify!($field)),
                     }
                 }
             )*};
@@ -145,7 +175,10 @@ impl Config {
             battery_scale,
             blank_secondary,
         );
-        c.clamped()
+        let warning = (!invalid.is_empty()).then(|| {
+            format!("{}: ignored invalid value for {}", path.display(), invalid.join(", "))
+        });
+        (c.clamped(), warning)
     }
 
     /// Writes the config to `path`, creating parent directories. The write
@@ -238,7 +271,7 @@ mod tests {
             brightness: 1.5,
             star_density: 0.25,
             horizon: Horizon::Mountains,
-            realism: Realism::Realistic,
+            realism: Realism::Efficient,
             dance: Dance::Substorm,
             detail: Detail::Rich,
             tree_shape: TreeShape::Simple,
@@ -256,6 +289,44 @@ mod tests {
         };
         c.save_to(&path).unwrap();
         assert_eq!(Config::load_from(&path), c);
+    }
+
+    #[test]
+    fn a_missing_file_gives_defaults_without_a_warning() {
+        let s = Scratch::new("warn-missing");
+        let (c, warning) = Config::load_checked(&s.file("nope.toml"));
+        assert_eq!(c, Config::default());
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_corrupt_file_warns_and_gives_defaults() {
+        let s = Scratch::new("warn-corrupt");
+        let path = s.file("config.toml");
+        fs::write(&path, "this is [not toml").unwrap();
+        let (c, warning) = Config::load_checked(&path);
+        assert_eq!(c, Config::default());
+        assert!(warning.unwrap().contains("not valid TOML"));
+    }
+
+    #[test]
+    fn an_invalid_field_is_named_in_the_warning_and_keeps_the_rest() {
+        let s = Scratch::new("warn-field");
+        let path = s.file("config.toml");
+        fs::write(&path, "fps_cap = \"fast\"\nbrightness = 1.5\n").unwrap();
+        let (c, warning) = Config::load_checked(&path);
+        assert_eq!(c.fps_cap, Config::default().fps_cap);
+        assert_eq!(c.brightness, 1.5);
+        let w = warning.unwrap();
+        assert!(w.contains("fps_cap") && !w.contains("brightness"), "{w}");
+    }
+
+    #[test]
+    fn a_clean_file_loads_without_a_warning() {
+        let s = Scratch::new("warn-clean");
+        let path = s.file("config.toml");
+        Config::default().save_to(&path).unwrap();
+        assert_eq!(Config::load_checked(&path).1, None);
     }
 
     #[test]
