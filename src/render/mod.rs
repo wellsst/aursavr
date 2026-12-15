@@ -541,6 +541,15 @@ mod tests {
     }
 
     #[test]
+    fn island_count_matches_the_shader() {
+        let n = crate::render::islands::MAX_ISLANDS;
+        let array = format!("islands: array<IslandData, {n}>");
+        let looped = format!("const ISLANDS: i32 = {n};");
+        assert!(SHADER.contains(&array), "aurora.wgsl must declare `{array}`");
+        assert!(SHADER.contains(&looped), "aurora.wgsl must declare `{looped}`");
+    }
+
+    #[test]
     fn uniform_block_is_448_bytes() {
         let size = std::mem::size_of::<Uniforms>();
         assert_eq!(size, 448);
