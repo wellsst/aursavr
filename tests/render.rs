@@ -838,6 +838,32 @@ fn the_land_hides_a_meteor() {
 }
 
 #[test]
+fn stars_are_small() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { star_density: 0.5, ..base }, size);
+    // Pixels each star clearly brightens, and how many stars there are: each
+    // lit pixel with no lit pixel to its left or above starts one.
+    let lit: Vec<bool> = without
+        .chunks_exact(4)
+        .zip(with.chunks_exact(4))
+        .map(|(a, b)| luma(b) > luma(a) + 20)
+        .collect();
+    let w = size.0 as usize;
+    let pixels = lit.iter().filter(|l| **l).count();
+    let stars = (0..lit.len())
+        .filter(|&i| lit[i] && !(i % w > 0 && lit[i - 1]) && !(i >= w && lit[i - w]))
+        .count();
+    assert!(stars > 50, "only {stars} stars");
+    let each = pixels as f32 / stars as f32;
+    assert!(each < 1.9, "each star covers {each} pixels");
+}
+
+#[test]
 fn efficient_ignores_the_meteor() {
     let Some(gpu) = gpu() else { return };
     let mut renderer =

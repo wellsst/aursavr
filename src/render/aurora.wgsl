@@ -180,7 +180,7 @@ fn stars(p: vec2<f32>) -> f32 {
     }
     let jitter = vec2<f32>(hash2(cell, 5011u), hash2(cell, 5021u)) * 0.7 + 0.15;
     let offs = (fract(q) - jitter) * u.res.y / scale; // in pixels
-    let size = 0.32 + 0.36 * hash2(cell, 5039u);
+    let size = 0.36 + 0.12 * hash2(cell, 5039u);
     let mag = pow(hash2(cell, 5051u), 4.0);
     let tw = 0.75 + 0.25 * sin(u.time * (1.0 + 2.5 * h) + h * 40.0);
     return exp(-dot(offs, offs) / (size * size)) * (0.04 + 0.6 * mag) * tw;
