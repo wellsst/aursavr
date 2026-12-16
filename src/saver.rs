@@ -9,6 +9,10 @@
 //! 500 ms ends it. If the GPU cannot be used at all (or only a software
 //! adapter is available), the windows are painted black with GDI and still
 //! exit on input; the reason goes to `aursavr.log`.
+//!
+//! The renderers are built on a second thread, because a cold shader build
+//! takes many seconds: until they arrive the screens are black and input
+//! still ends the saver. Exiting does not wait for the build.
 
 pub use crate::frame::frame_interval;
 
@@ -34,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::monitor::MonitorHandle;
 use winit::platform::windows::{MonitorHandleExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -120,9 +124,10 @@ pub fn adapter_usable(device_type: wgpu::DeviceType) -> bool {
 /// Runs the saver until input or a close request. Returns `Err` only if the
 /// windows themselves cannot be created; GPU trouble gives black screens.
 pub fn run(cfg: Config) -> Result<(), Error> {
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::<Built>::with_user_event().build()?;
     let now = Instant::now();
     let mut app = SaverApp {
+        proxy: event_loop.create_proxy(),
         profile: effective_profile(&cfg, on_battery()),
         cfg,
         launch: now,
@@ -164,14 +169,27 @@ struct ScreenGpu {
     failures: u32,
 }
 
+/// A screen's surface, left unconfigured (so GDI can still paint its window)
+/// until its renderer is built.
+struct Pending {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
+
+/// What the build thread sends back: a renderer for each screen index.
+type Built = Vec<(usize, Renderer)>;
+
 struct Screen {
-    // Field order matters for drop: the surface goes before the window.
+    // Field order matters for drop: the surfaces go before the window.
     gpu: Option<ScreenGpu>,
+    pending: Option<Pending>,
     window: Arc<Window>,
     seed: u32,
 }
 
 struct SaverApp {
+    /// Lets the build thread hand its renderers back to the event loop.
+    proxy: EventLoopProxy<Built>,
     cfg: Config,
     profile: Profile,
     launch: Instant,
@@ -188,6 +206,19 @@ struct SaverApp {
     error: Option<Error>,
     /// Frames presented, over all screens.
     frames: u64,
+}
+
+/// Runs `work` on its own thread and hands the result to `deliver`, returning
+/// at once. A thread that owns windows must not do slow work: after 5 s
+/// without handling messages Windows calls them "not responding", and input
+/// waits until the work ends.
+fn in_background<T: 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    deliver: impl FnOnce(T) + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("aursavr-build".into())
+        .spawn(move || deliver(work()))
 }
 
 /// Seconds since the epoch folded to 32 bits, so each launch looks different.
@@ -223,13 +254,15 @@ impl SaverApp {
             let Some(window) = open_window(event_loop, monitor)? else { continue };
             let render = !(self.cfg.blank_secondary && i != primary_index);
             rendered.push(render);
-            self.screens.push(Screen { gpu: None, window, seed: monitor_seed(launch, i as u32) });
+            let seed = monitor_seed(launch, i as u32);
+            self.screens.push(Screen { gpu: None, pending: None, window, seed });
         }
         if self.screens.is_empty() {
             // Every monitor vanished between the check and its window.
             if let Some(window) = open_window(event_loop, None)? {
                 rendered.push(true);
-                self.screens.push(Screen { gpu: None, window, seed: monitor_seed(launch, 0) });
+                let seed = monitor_seed(launch, 0);
+                self.screens.push(Screen { gpu: None, pending: None, window, seed });
             }
         }
         // No `focus_window()` either: it injects the same fake Alt press.
@@ -237,10 +270,7 @@ impl SaverApp {
         if rendered.iter().any(|&r| r) {
             if let Err(e) = self.init_gpu(&rendered) {
                 log_line(&format!("aursavr: GPU unavailable, showing black screens: {e}"));
-                for screen in &mut self.screens {
-                    screen.gpu = None;
-                }
-                self.gpu = None;
+                self.drop_gpu();
             }
         }
         for screen in &self.screens {
@@ -249,8 +279,9 @@ impl SaverApp {
         Ok(())
     }
 
-    /// Creates the shared device and a surface and renderer for each screen
-    /// marked in `rendered`. A screen whose surface fails just stays black.
+    /// Creates the shared device and a surface for each screen marked in
+    /// `rendered`, then starts building their renderers. A screen whose
+    /// surface fails just stays black.
     fn init_gpu(&mut self, rendered: &[bool]) -> Result<(), Error> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -310,14 +341,20 @@ impl SaverApp {
         let shared = SharedGpu { instance, adapter, device, queue, failed };
         for (screen, surface) in self.screens.iter_mut().zip(surfaces) {
             let Some(surface) = surface else { continue };
-            match configure(&shared, surface, &screen.window) {
-                Ok(gpu) => screen.gpu = Some(gpu),
+            match prepare(&shared, &surface, &screen.window) {
+                Ok(config) => screen.pending = Some(Pending { surface, config }),
                 Err(e) => log_line(&format!("aursavr: cannot use a surface: {e}")),
             }
         }
         let info = shared.adapter.get_info();
-        let rendering = self.screens.iter().filter(|s| s.gpu.is_some()).count();
-        let format = self.screens.iter().find_map(|s| s.gpu.as_ref().map(|g| g.config.format));
+        let wanted: Vec<(usize, wgpu::TextureFormat)> = self
+            .screens
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.pending.as_ref().map(|p| (i, p.config.format)))
+            .collect();
+        let rendering = wanted.len();
+        let format = wanted.first().map(|&(_, format)| format);
         eprintln!(
             "aursavr: {} screen(s), {rendering} rendered, on {} ({:?}, {format:?}), {} fps, scale {}, realism {:?}, dance {:?}",
             self.screens.len(),
@@ -328,13 +365,56 @@ impl SaverApp {
             self.profile.realism,
             self.cfg.dance
         );
+        let (device, queue) = (shared.device.clone(), shared.queue.clone());
+        let proxy = self.proxy.clone();
+        // Not joined: if the saver ends first, the process just ends.
+        in_background(
+            move || {
+                wanted
+                    .into_iter()
+                    .map(|(i, format)| (i, Renderer::new(&device, &queue, format)))
+                    .collect::<Built>()
+            },
+            // Fails only when the event loop has already ended.
+            move |built| drop(proxy.send_event(built)),
+        )?;
         self.gpu = Some(shared);
         Ok(())
+    }
+
+    /// Takes the built renderers: configures each waiting surface and starts
+    /// drawing on it.
+    fn start_rendering(&mut self, built: Built) {
+        let Some(shared) = self.gpu.as_ref() else {
+            return;
+        };
+        if shared.failed.load(Ordering::Relaxed) {
+            log_line("aursavr: the GPU device failed or was lost; showing black screens");
+            self.drop_gpu();
+            return;
+        }
+        for (index, renderer) in built {
+            let screen = &mut self.screens[index];
+            let Some(Pending { surface, mut config }) = screen.pending.take() else { continue };
+            let inner = screen.window.inner_size();
+            (config.width, config.height) = surface_size(inner.width, inner.height);
+            match try_configure(&shared.device, &surface, &config) {
+                Ok(()) => {
+                    screen.gpu = Some(ScreenGpu { surface, config, renderer, failures: 0 })
+                }
+                Err(e) => log_line(&format!("aursavr: cannot use a surface: {e}")),
+            }
+            screen.window.request_redraw();
+        }
+        // The animation starts now, not when the windows came up.
+        self.last_tick = Instant::now();
+        self.next_frame = self.last_tick;
     }
 
     /// Drops all GPU state; every screen is painted black from now on.
     fn drop_gpu(&mut self) {
         for screen in &mut self.screens {
+            screen.pending = None;
             if screen.gpu.take().is_some() {
                 screen.window.request_redraw();
             }
@@ -565,12 +645,12 @@ fn quit(event_loop: &ActiveEventLoop, reason: &str) {
     event_loop.exit();
 }
 
-/// Configures `surface` for `window` with an 8-bit format and builds its renderer.
-fn configure(
+/// The configuration `surface` will use on `window`, with an 8-bit format.
+fn prepare(
     shared: &SharedGpu,
-    surface: wgpu::Surface<'static>,
+    surface: &wgpu::Surface<'static>,
     window: &Window,
-) -> Result<ScreenGpu, Error> {
+) -> Result<wgpu::SurfaceConfiguration, Error> {
     let caps = surface.get_capabilities(&shared.adapter);
     let format = caps
         .formats
@@ -584,9 +664,7 @@ fn configure(
         .ok_or("surface is not supported by the adapter")?;
     config.format = format;
     config.present_mode = wgpu::PresentMode::Fifo;
-    try_configure(&shared.device, &surface, &config)?;
-    let renderer = Renderer::new(&shared.device, &shared.queue, format);
-    Ok(ScreenGpu { surface, config, renderer, failures: 0 })
+    Ok(config)
 }
 
 /// Stops rendering a screen after a GPU failure; it is painted black instead.
@@ -598,7 +676,7 @@ fn give_up(screen: &mut Screen) {
 
 /// Fills the window's client area with black using GDI. Used for blank
 /// secondary monitors and whenever the GPU cannot be used; never called on a
-/// window that still has a surface.
+/// window whose surface is configured.
 fn paint_black(window: &Window) {
     let Ok(handle) = window.window_handle() else {
         return;
@@ -623,7 +701,11 @@ fn paint_black(window: &Window) {
     }
 }
 
-impl ApplicationHandler for SaverApp {
+impl ApplicationHandler<Built> for SaverApp {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, built: Built) {
+        self.start_rendering(built);
+    }
+
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause {
             self.tick();
@@ -826,6 +908,23 @@ mod tests {
         assert_eq!(screen_targets(none), vec![None]);
         let all_bad = vec![('a', None), ('b', Some((0, 0, 0, 0)))];
         assert_eq!(screen_targets(all_bad), vec![None]);
+    }
+
+    #[test]
+    fn building_does_not_hold_up_the_caller() {
+        use std::sync::mpsc;
+        let (release, gate) = mpsc::channel::<()>();
+        let (deliver, delivered) = mpsc::channel();
+        let build = in_background(
+            // True only if released while waiting, not by giving up.
+            move || gate.recv_timeout(Duration::from_secs(2)).is_ok(),
+            move |released| deliver.send(released).unwrap(),
+        )
+        .unwrap();
+        assert!(delivered.try_recv().is_err(), "the work finished before the call returned");
+        release.send(()).unwrap();
+        assert_eq!(delivered.recv_timeout(Duration::from_secs(5)), Ok(true));
+        build.join().unwrap();
     }
 
     #[test]
