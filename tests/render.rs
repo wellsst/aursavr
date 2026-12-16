@@ -36,6 +36,8 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         meteor: None,
         bursts: [None; 3],
         snow: 0.0,
+        snowfall: 0.0,
+        flake_clock: 0.0,
     }
 }
 
@@ -1188,12 +1190,62 @@ fn a_snowy_foreground_fade_starts_and_ends_on_a_hold() {
     }
 }
 
+/// The pixels falling flakes brighten, at `clock` in their loop.
+fn flakes(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    scale: f32,
+    clock: f32,
+) -> Vec<usize> {
+    let base = realistic(Horizon::Forest);
+    let snowing = SceneParams { snowfall: 1.0, flake_clock: clock, ..base };
+    let without = render_target(gpu, renderer, &base, format, size, size, scale);
+    let with = render_target(gpu, renderer, &snowing, format, size, size, scale);
+    brighter(&without, &with, 40)
+}
+
 #[test]
-fn settled_snow_is_not_in_efficient() {
+fn falling_snow_is_fine_sparse_flakes_that_move_down() {
+    let Some(gpu) = gpu() else { return };
+    let size = (1280u32, 720u32);
+    let area = (size.0 * size.1) as usize;
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let now = flakes(&gpu, &mut renderer, format, size, 0.32, 0.1);
+        assert!(now.len() > 150, "{format:?}: hardly any snow ({})", now.len());
+        assert!(now.len() < area / 200, "{format:?}: a blizzard ({})", now.len());
+        // A third of a second later they are a few pixels further down.
+        let next = flakes(&gpu, &mut renderer, format, size, 0.32, 0.1 + 1.0 / 1800.0);
+        let was: std::collections::HashSet<usize> = now.iter().copied().collect();
+        let w = size.0 as isize;
+        let matches = |down: isize| {
+            next.iter()
+                .filter(|&&i| {
+                    let from = i as isize - down * w;
+                    from >= 0 && was.contains(&(from as usize))
+                })
+                .count()
+        };
+        let fell: usize = (3..12).map(matches).sum();
+        let rose: usize = (3..12).map(|d| matches(-d)).sum();
+        assert!(fell > 2 * rose, "{format:?}: fell {fell}, rose {rose}");
+        // The loop closes without a jump.
+        assert!(flakes(&gpu, &mut renderer, format, size, 0.32, 0.0)
+            == flakes(&gpu, &mut renderer, format, size, 0.32, 1.0));
+    }
+}
+
+#[test]
+fn snow_shows_on_a_tiny_screen_and_not_in_efficient() {
     let Some(gpu) = gpu() else { return };
     let mut renderer =
         Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let tiny = flakes(&gpu, &mut renderer, format, (152, 112), 1.0, 0.1);
+    assert!(tiny.len() > 8, "the snow is lost ({})", tiny.len());
     let plain = params(6, Horizon::Pines);
-    let snowy = SceneParams { snow: 1.0, ..plain };
+    let snowy = SceneParams { snow: 1.0, snowfall: 1.0, flake_clock: 0.3, ..plain };
     assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &snowy));
 }

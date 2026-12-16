@@ -13,5 +13,6 @@ pub mod render;
 #[cfg(windows)]
 pub mod saver;
 pub mod scene;
+pub mod snow;
 pub mod settings;
 pub mod warm;

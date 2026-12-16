@@ -27,7 +27,8 @@
 //!   `AURSAVR_METEOR=1` puts a shooting star in the sky.
 //! - `AURSAVR_FIREWORKS=1` sets off three big firework bursts, caught young,
 //!   half-way and fading.
-//! - `AURSAVR_SNOW=<0..1>` lays that much snow.
+//! - `AURSAVR_SNOW=<0..1>` lays that much snow and makes it snow heavily, the
+//!   flakes moving with each frame's time.
 //! - `AURSAVR_DETAIL=light|standard|rich` picks the Realistic detail level.
 //! - `AURSAVR_TREES=simple|natural` picks the Realistic tree shape (default
 //!   natural), `AURSAVR_TREELIGHT=off|soft|rich` how the aurora lights the land
@@ -192,13 +193,16 @@ fn main() {
             meteor: None,
             bursts: [None; 3],
             snow: 0.0,
+            snowfall: 0.0,
+            flake_clock: 0.0,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         if forced_meteor.is_some() {
             params.meteor = forced_meteor;
         }
         if let Some(lying) = forced_snow {
-            params.snow = lying;
+            (params.snow, params.snowfall) = (lying, 1.0);
+            params.flake_clock = aursavr::snow::flake_clock(time);
         }
         if let Some(bursts) = forced_bursts {
             params.bursts = bursts;

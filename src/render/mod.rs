@@ -63,7 +63,10 @@ struct Uniforms {
     meteor_travel: f32,
     meteor_tail: f32,
     snow: f32,
-    _snow_pad: [f32; 3],
+    snowfall: f32,
+    /// One target pixel in screen heights.
+    target_px: f32,
+    flake_clock: f32,
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
@@ -72,7 +75,7 @@ struct Uniforms {
 }
 
 impl Uniforms {
-    fn new(p: &SceneParams, res: (u32, u32)) -> Self {
+    fn new(p: &SceneParams, res: (u32, u32), target_height: u32) -> Self {
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         // Occasions are a Realistic thing: Efficient gets none of them.
         let real = p.realism == Realism::Realistic;
@@ -126,7 +129,9 @@ impl Uniforms {
             meteor_travel: meteor.map_or(0.0, |m| m.travel),
             meteor_tail: meteor.map_or(0.0, |m| m.tail),
             snow: if real { p.snow } else { 0.0 },
-            _snow_pad: [0.0; 3],
+            snowfall: if real { p.snowfall } else { 0.0 },
+            target_px: 1.0 / target_height.max(1) as f32,
+            flake_clock: p.flake_clock,
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [
@@ -167,6 +172,8 @@ pub struct Renderer {
     meteor_pipeline: wgpu::RenderPipeline,
     /// Draws the firework bursts over it too.
     burst_pipeline: wgpu::RenderPipeline,
+    /// Draws the falling snow in front of everything.
+    flake_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     offscreen: Option<Offscreen>,
@@ -302,6 +309,7 @@ impl Renderer {
         let land_entry = if srgb { "fs_land_blit_srgb" } else { "fs_land_blit" };
         let meteor_entry = if srgb { "fs_meteor_srgb" } else { "fs_meteor" };
         let burst_entry = if srgb { "fs_burst_srgb" } else { "fs_burst" };
+        let flake_entry = if srgb { "fs_flake_srgb" } else { "fs_flake" };
         // The upscale draws the sky's part of the picture; a second draw lays
         // the land over its band along the horizon at the target's resolution.
         let blit_pipeline = fullscreen_pipeline(
@@ -358,6 +366,16 @@ impl Renderer {
             Some(screen),
             "burst pipeline",
         );
+        let flake_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_flake",
+            flake_entry,
+            target_format,
+            Some(screen),
+            "flake pipeline",
+        );
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("upscale sampler"),
@@ -381,6 +399,7 @@ impl Renderer {
             land_blit_pipeline,
             meteor_pipeline,
             burst_pipeline,
+            flake_pipeline,
             blit_layout,
             sampler,
             offscreen: None,
@@ -409,7 +428,7 @@ impl Renderer {
         self.ensure_offscreen(scaled, size.0.clamp(1, max_dim));
         let offscreen = self.offscreen.as_ref().expect("offscreen ensured above");
 
-        let uniforms = Uniforms::new(params, scaled);
+        let uniforms = Uniforms::new(params, scaled, size.1);
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
         {
@@ -483,6 +502,10 @@ impl Renderer {
             if uniforms.bursts.iter().any(|b| b[0][2] > 0.0) {
                 pass.set_pipeline(&self.burst_pipeline);
                 pass.draw(0..6 * fireworks::LANES as u32, 0..1);
+            }
+            if uniforms.snowfall > 0.0 {
+                pass.set_pipeline(&self.flake_pipeline);
+                pass.draw(0..6 * flake_count(size), 0..1);
             }
         }
     }
@@ -566,6 +589,14 @@ impl Renderer {
             });
         }
     }
+}
+
+/// How many flakes can fall on a screen: the same crowd for its shape, fewer
+/// on a small one.
+fn flake_count((w, h): (u32, u32)) -> u32 {
+    let aspect = w.max(1) as f32 / h.max(1) as f32;
+    let small = (h as f32 / 720.0).clamp(0.25, 1.0);
+    (220.0 * aspect / (16.0 / 9.0) * small).round() as u32
 }
 
 fn fullscreen_pipeline(

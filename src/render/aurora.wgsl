@@ -59,9 +59,9 @@ struct Uniforms {
     meteor_travel: f32,  // how far its head has gone, in screen heights
     meteor_tail: f32,    // the length of its trail
     snow: f32,           // how much snow lies on the ground, 0..1
-    snow_pad0: f32,
-    snow_pad1: f32,
-    snow_pad2: f32,
+    snowfall: f32,       // how heavily it is snowing, 0..1
+    target_px: f32,      // one target pixel in screen heights
+    flake_clock: f32,    // where the falling flakes are in their loop, 0..1
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
@@ -1875,4 +1875,61 @@ fn fs_burst(in: BurstOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_burst_srgb(in: BurstOut) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(burst_pixel(in), vec3<f32>(2.2)), 1.0);
+}
+
+// ---- falling snow ------------------------------------------------------
+//
+// One small quad per flake, drawn over everything at the target's own
+// resolution, only while it snows. Each flake falls a whole number of screen
+// heights in one loop of u.flake_clock and sways as it goes.
+
+struct FlakeOut {
+    @builtin(position) pos: vec4<f32>,
+    // Where the pixel is from the flake's middle, in target pixels.
+    @location(0) at: vec2<f32>,
+    // The flake's radius in target pixels, and how brightly it shows.
+    @location(1) @interpolate(flat) look: vec2<f32>,
+};
+
+@vertex
+fn vs_flake(@builtin(vertex_index) i: u32) -> FlakeOut {
+    let n = i32(i / 6u);
+    let aspect = u.res.x / u.res.y;
+    // Bigger flakes are nearer: softer, and falling faster.
+    let size = hash2(vec2<i32>(n, 0), 6101u);
+    let falls = floor(14.0 + 10.0 * size + 6.0 * hash2(vec2<i32>(n, 1), 6101u));
+    let sways = floor(60.0 + 60.0 * hash2(vec2<i32>(n, 2), 6101u));
+    // (fract first, so that the loop closes exactly.)
+    let fallen = fract(hash2(vec2<i32>(n, 3), 6101u) + fract(u.flake_clock * falls));
+    let sway = 0.006 * sin(6.2831853 * (hash2(vec2<i32>(n, 4), 6101u) + fract(u.flake_clock * sways)));
+    let centre = vec2<f32>((hash2(vec2<i32>(n, 5), 6101u) - 0.5) * aspect + sway, 1.02 - 1.04 * fallen);
+    let radius = max(1.0, (0.0011 + 0.0019 * size * size) / u.target_px);
+    // Flakes join one by one as it thickens and leave as it thins.
+    let turn = 0.7 * hash2(vec2<i32>(n, 6), 6101u);
+    let shows = smoothstep(turn, turn + 0.3, u.snowfall) * (0.75 - 0.3 * size);
+
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+    var out: FlakeOut;
+    out.at = corner * (radius + 1.5);
+    out.look = vec2<f32>(radius, shows);
+    let p = centre + out.at * u.target_px;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// The flake's light, encoded, laid over the picture like the rest.
+fn flake_pixel(in: FlakeOut) -> vec3<f32> {
+    let r = in.look.x;
+    return vec3<f32>(0.85, 0.9, 1.0) * (in.look.y * exp(-dot(in.at, in.at) / (r * r)));
+}
+
+@fragment
+fn fs_flake(in: FlakeOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(flake_pixel(in), 1.0);
+}
+
+@fragment
+fn fs_flake_srgb(in: FlakeOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(flake_pixel(in), vec3<f32>(2.2)), 1.0);
 }

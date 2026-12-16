@@ -3,6 +3,7 @@
 use crate::calendar::{occasion, Date};
 use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
+use crate::snow::{flake_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
 
@@ -164,6 +165,10 @@ pub struct SceneParams {
     pub bursts: [Option<Burst>; LANES],
     /// How much snow lies on the ground, 0..1.
     pub snow: f32,
+    /// How heavily it is snowing, 0..1.
+    pub snowfall: f32,
+    /// Where the falling flakes are in their loop, 0..1.
+    pub flake_clock: f32,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -247,6 +252,8 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         meteor: None,
         bursts: [None; LANES],
         snow: 0.0,
+        snowfall: 0.0,
+        flake_clock: 0.0,
     }
 }
 
@@ -262,6 +269,10 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.meteor = meteor(t, today.meteors_per_minute, p.seed);
     p.bursts = fireworks(t, today.fireworks_per_minute, today.burst_radius, p.seed);
     p.snow = today.snow;
+    if today.snow > 0.0 {
+        p.snowfall = snowfall(t);
+        p.flake_clock = flake_clock(t);
+    }
 }
 
 #[cfg(test)]
@@ -319,15 +330,18 @@ mod tests {
 
     #[test]
     fn decorate_brings_snow_in_winter_only() {
-        let lying = |month, day, occasions| {
+        let at = |month, day, occasions, t| {
             let mut p = scene_params(&cfg(), 0.0, 1);
             p.realism = Realism::Realistic;
-            decorate(&mut p, occasions, Some(Date { month, day }), 0.0);
-            p.snow
+            decorate(&mut p, occasions, Some(Date { month, day }), t);
+            (p.snow, p.snowfall, p.flake_clock)
         };
-        assert_eq!(lying(1, 10, Occasions::Auto), 1.0);
-        assert_eq!(lying(1, 10, Occasions::Off), 0.0);
-        assert_eq!(lying(6, 15, Occasions::Auto), 0.0);
+        let snowing = |month, day| (0..900).any(|t| at(month, day, Occasions::Auto, t as f32).1 > 0.5);
+        assert_eq!(at(1, 10, Occasions::Auto, 0.0).0, 1.0);
+        assert!(snowing(1, 10) && !snowing(6, 15));
+        assert!(at(1, 10, Occasions::Auto, 150.0).2 > 0.2, "the flakes do not move");
+        assert_eq!(at(1, 10, Occasions::Off, 300.0), (0.0, 0.0, 0.0));
+        assert_eq!(at(6, 15, Occasions::Auto, 300.0), (0.0, 0.0, 0.0));
     }
 
     #[test]

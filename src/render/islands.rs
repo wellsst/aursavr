@@ -246,6 +246,8 @@ mod tests {
             meteor: None,
             bursts: [None; 3],
             snow: 0.0,
+            snowfall: 0.0,
+            flake_clock: 0.0,
         }
     }
 
