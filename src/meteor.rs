@@ -35,7 +35,7 @@ pub fn meteor(t: f32, per_minute: f32, seed: u32) -> Option<Meteor> {
     if unit(1) >= (f64::from(per_minute) * SLOT / 60.0).min(1.0) {
         return None;
     }
-    let life = 0.7 + 0.6 * unit(2);
+    let life = 1.4 + 0.8 * unit(2);
     let age = t - slot * SLOT - unit(3) * (SLOT - life);
     if !(0.0..life).contains(&age) {
         return None;
@@ -43,7 +43,7 @@ pub fn meteor(t: f32, per_minute: f32, seed: u32) -> Option<Meteor> {
     let progress = age / life;
     let fall = (20.0 + 40.0 * unit(4)).to_radians();
     let side = if unit(5) < 0.5 { -1.0 } else { 1.0 };
-    let travel = (0.2 + 0.2 * unit(6)) * progress;
+    let travel = (0.25 + 0.15 * unit(6)) * progress;
     // Most are faint; now and then a bright one.
     let brightness = 0.35 + 0.65 * unit(7).powi(3);
     Some(Meteor {
@@ -76,6 +76,23 @@ mod tests {
         let (quiet, shower) = (flights(0.4, 7), flights(3.0, 7));
         assert!((12..=40).contains(&quiet), "{quiet} in an hour at 0.4 a minute");
         assert!((130..=230).contains(&shower), "{shower} in an hour at 3 a minute");
+    }
+
+    #[test]
+    fn a_flight_is_long_enough_to_follow() {
+        let (mut lengths, mut run) = (Vec::new(), 0u32);
+        for i in 0..360_000 {
+            if meteor(i as f32 * 0.01, 3.0, 7).is_some() {
+                run += 1;
+            } else if run > 0 {
+                lengths.push(f64::from(run) * 0.01);
+                run = 0;
+            }
+        }
+        assert!(lengths.len() > 100);
+        for l in lengths {
+            assert!((1.35..=2.25).contains(&l), "a flight of {l} s");
+        }
     }
 
     #[test]
