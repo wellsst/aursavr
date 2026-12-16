@@ -34,7 +34,7 @@ Needs Windows 10 or 11 and a GPU with Vulkan or DirectX 12 drivers. Without one 
 ## What it does
 
 - **Two looks.** *Realistic* (the default) draws up to five independent aurora islands in a 3D sky, each born, drifting, curling and fading on its own timeline, with the aurora lighting the trees. *Efficient* is the cheap per-column look. On battery, Realistic is drawn as Efficient at a lower frame rate and resolution.
-- **The time of year** (Realistic only, northern hemisphere). A cabin with a warm window from December to February, snow that settles through December and thins away in February, with spells of falling snow, fairy lights that build up night by night to Christmas and go out by 5 January, fireflies in summer, the cabin with jack-o’-lanterns and a few bats at Halloween, shooting stars all year, more of them on meteor shower nights, and fireworks that build from 21 December to a show on New Year’s Eve and Day, then die away by 11 January. Turn it off with *Occasions* in the settings.
+- **The time of year** (Realistic only, northern hemisphere). A cabin with a warm window from December to February, snow that settles through December and thins away in February, with spells of falling snow, fairy lights that build up night by night to Christmas and go out by 5 January, fireflies in summer, the cabin with jack-o’-lanterns and a few bats at Halloween, shooting stars all year, more of them on meteor shower nights, and fireworks that build from 21 December to a show on New Year’s Eve and Day, then die away by 11 January. Turn it off with *Occasions* in the settings. None of these are in the 0.1.1 release yet; [build from source](#build-from-source) to see them.
 - **A slow camera.** The sky and the far and middle land layers drift. The nearest trees stand still and now and then cross-fade to a new stretch of ground.
 - **One aurora per monitor**, or blank the secondary monitors.
 - **Settings** in a window with a live preview: palette (including custom colours), brightness, star density, horizon, aurora dance and detail, tree shape and light, occasions, motion and performance. They are stored in `%APPDATA%\aursavr\config.toml`.
@@ -48,7 +48,7 @@ Measured as the process's GPU (3D engine) and CPU share on an Intel Core i9-1390
 | Efficient | about 17% | about 0.3% |
 | Realistic (default) | about 21% | about 0.3% |
 
-A newer or discrete GPU will read lower. How these were measured, and the caveats, are in [docs/MEASURING.md](https://github.com/wellsst/aursavr/blob/main/docs/MEASURING.md); what the project is aiming for is in [docs/SPEC.md](https://github.com/wellsst/aursavr/blob/main/docs/SPEC.md). The original goal for the Efficient look (about 5% GPU) is not met on these two large displays; the figures above are what it costs today.
+A newer or discrete GPU will read lower. How these were measured, and the caveats, are in [docs/MEASURING.md](https://github.com/wellsst/aursavr/blob/main/docs/MEASURING.md); what the project is aiming for is in [docs/SPEC.md](https://github.com/wellsst/aursavr/blob/main/docs/SPEC.md). The original goal for the Efficient look (about 5% GPU) is not met on these two large displays. The figures above were measured with default settings, before the time-of-year effects were added. One later reading of the full saver, in December with the lake horizon, Rich detail and the Rolling dance, was 27% to 34% GPU; the cause of that gap is not yet known.
 
 ## Build from source
 
