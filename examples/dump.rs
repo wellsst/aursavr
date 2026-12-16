@@ -27,6 +27,7 @@
 //!   `AURSAVR_METEOR=1` puts a shooting star in the sky.
 //! - `AURSAVR_FIREWORKS=1` sets off three big firework bursts, caught young,
 //!   half-way and fading.
+//! - `AURSAVR_SNOW=<0..1>` lays that much snow.
 //! - `AURSAVR_DETAIL=light|standard|rich` picks the Realistic detail level.
 //! - `AURSAVR_TREES=simple|natural` picks the Realistic tree shape (default
 //!   natural), `AURSAVR_TREELIGHT=off|soft|rich` how the aurora lights the land
@@ -153,6 +154,9 @@ fn main() {
             })
     });
 
+    let forced_snow: Option<f32> =
+        std::env::var("AURSAVR_SNOW").ok().and_then(|v| v.parse().ok());
+
     let mut shoot = |horizon: Horizon, seed: u32, time: f32| -> Vec<u8> {
         let (camera, pan, near) = match cam_speed {
             Some(s) => {
@@ -187,10 +191,14 @@ fn main() {
             lights: 0.0,
             meteor: None,
             bursts: [None; 3],
+            snow: 0.0,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         if forced_meteor.is_some() {
             params.meteor = forced_meteor;
+        }
+        if let Some(lying) = forced_snow {
+            params.snow = lying;
         }
         if let Some(bursts) = forced_bursts {
             params.bursts = bursts;

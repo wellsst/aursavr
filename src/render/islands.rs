@@ -245,6 +245,7 @@ mod tests {
             lights: 0.0,
             meteor: None,
             bursts: [None; 3],
+            snow: 0.0,
         }
     }
 

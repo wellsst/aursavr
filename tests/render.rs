@@ -35,6 +35,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         lights: 0.0,
         meteor: None,
         bursts: [None; 3],
+        snow: 0.0,
     }
 }
 
@@ -1127,4 +1128,72 @@ fn a_burst_shows_on_a_tiny_screen_and_not_in_efficient() {
     let plain = params(6, Horizon::Pines);
     let flown = burst_in(plain, a_burst([0.0, 0.65], 0.11, 0.4));
     assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &flown));
+}
+
+/// The mean brightness of the bottom `rows` rows.
+fn foot_luma(px: &[u8], (w, h): (u32, u32), rows: u32) -> f32 {
+    let from = ((h - rows) * w * 4) as usize;
+    let sum: u32 = px[from..].chunks_exact(4).map(luma).sum();
+    sum as f32 / (rows * w) as f32
+}
+
+#[test]
+fn settled_snow_whitens_the_ground_and_leaves_the_trees_dark() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in [Horizon::Pines, Horizon::Mountains, Horizon::Forest, Horizon::Lake] {
+        let base = realistic(hz);
+        let without = scene(&gpu, &mut renderer, &base, size);
+        let with = scene(&gpu, &mut renderer, &SceneParams { snow: 1.0, ..base }, size);
+        // The sky above the tallest land is as it was.
+        let sky = (size.0 * (size.1 * 6 / 10) * 4) as usize;
+        assert!(without[..sky] == with[..sky], "{hz:?}: the sky changed");
+        let (was, is) = (foot_luma(&without, size, 2), foot_luma(&with, size, 2));
+        assert!(is > was + 40.0, "{hz:?}: the ground went from {was} to {is}");
+        // A dusting is in between.
+        let half = scene(&gpu, &mut renderer, &SceneParams { snow: 0.25, ..base }, size);
+        let some = foot_luma(&half, size, 2);
+        assert!(some > was + 5.0 && some < is - 5.0, "{hz:?}: {was} {some} {is}");
+    }
+    // Tree bodies stay as dark as ever: among the pixels of a forest that the
+    // near trees cover, many keep their colour under full snow.
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { snow: 1.0, ..base }, size);
+    let darkest = without.chunks_exact(4).map(luma).min().unwrap();
+    let still_dark = without
+        .chunks_exact(4)
+        .zip(with.chunks_exact(4))
+        .filter(|(a, b)| luma(a) <= darkest + 6 && luma(b) <= darkest + 9)
+        .count();
+    assert!(still_dark > 1500, "only {still_dark} dark pixels left of the trees");
+}
+
+#[test]
+fn a_snowy_foreground_fade_starts_and_ends_on_a_hold() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in [Horizon::Pines, Horizon::Lake] {
+        let base = SceneParams { snow: 1.0, ..realistic(hz) };
+        let mut shot = |near_from, near_to, near_fade| {
+            let p = SceneParams { near_from, near_to, near_fade, ..base };
+            scene(&gpu, &mut renderer, &p, size)
+        };
+        assert!(shot(0.0, 0.0, 0.0) == shot(0.0, 3.5, 0.0), "{hz:?}: start");
+        assert!(shot(3.5, 0.0, 0.0) == shot(0.0, 3.5, 1.0), "{hz:?}: end");
+    }
+}
+
+#[test]
+fn settled_snow_is_not_in_efficient() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let plain = params(6, Horizon::Pines);
+    let snowy = SceneParams { snow: 1.0, ..plain };
+    assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &snowy));
 }

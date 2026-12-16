@@ -21,6 +21,8 @@ pub struct Occasion {
     pub fireworks_per_minute: f32,
     /// How far a burst's sparks fly, in screen heights.
     pub burst_radius: f32,
+    /// How much snow lies on the ground, 0 to 1; it can fall while any lies.
+    pub snow: f32,
 }
 
 impl Occasion {
@@ -31,6 +33,7 @@ impl Occasion {
         meteors_per_minute: 0.0,
         fireworks_per_minute: 0.0,
         burst_radius: 0.0,
+        snow: 0.0,
     };
 }
 
@@ -83,6 +86,17 @@ fn fireworks(date: Date) -> (f32, f32) {
     FIREWORKS[usize::from(apart)]
 }
 
+/// Snow on the ground: a dusting on 1 December that builds to full cover on
+/// the 24th, lies through January and thins away through February.
+fn snow(date: Date) -> f32 {
+    match (date.month, date.day) {
+        (12, d @ 1..=23) => 0.25 + 0.75 * f32::from(d - 1) / 23.0,
+        (12, _) | (1, _) => 1.0,
+        (2, d) => 1.0 - f32::from(d) / 30.0,
+        _ => 0.0,
+    }
+}
+
 /// The occasion on `date`.
 pub fn occasion(date: Date) -> Occasion {
     let (fireworks_per_minute, burst_radius) = fireworks(date);
@@ -92,6 +106,7 @@ pub fn occasion(date: Date) -> Occasion {
         meteors_per_minute: meteor_rate(date),
         fireworks_per_minute,
         burst_radius,
+        snow: snow(date),
     }
 }
 
@@ -260,6 +275,26 @@ mod tests {
             let (a, b) = (at(12, day - 1), at(12, day));
             assert!(b.0 > a.0 && b.1 > a.1, "12-{day}");
         }
+    }
+
+    #[test]
+    fn snow_builds_through_december_and_thins_through_february() {
+        let snow = |m, d| on(m, d).snow;
+        for (m, d) in [(3, 1), (7, 15), (11, 30)] {
+            assert_eq!(snow(m, d), 0.0, "{m}-{d}");
+        }
+        assert!(close(snow(12, 1), 0.25), "a dusting: {}", snow(12, 1));
+        assert!((0.7..0.8).contains(&snow(12, 16)), "{}", snow(12, 16));
+        for (m, d) in [(12, 24), (12, 31), (1, 1), (1, 31)] {
+            assert_eq!(snow(m, d), 1.0, "{m}-{d}");
+        }
+        for day in 2..=24 {
+            assert!(snow(12, day) > snow(12, day - 1), "12-{day}");
+        }
+        for day in 2..=29 {
+            assert!(snow(2, day) < snow(2, day - 1), "2-{day}");
+        }
+        assert!(snow(2, 1) > 0.9 && snow(2, 29) > 0.0 && snow(2, 29) < 0.1);
     }
 
     #[test]

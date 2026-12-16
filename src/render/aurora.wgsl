@@ -58,6 +58,10 @@ struct Uniforms {
     meteor_glow: f32,    // the shooting star's brightness; 0 when there is none
     meteor_travel: f32,  // how far its head has gone, in screen heights
     meteor_tail: f32,    // the length of its trail
+    snow: f32,           // how much snow lies on the ground, 0..1
+    snow_pad0: f32,
+    snow_pad1: f32,
+    snow_pad2: f32,
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
@@ -620,7 +624,40 @@ fn land_tone(layer: i32, y: f32, sky_h: vec3<f32>, glow: vec3<f32>) -> vec3<f32>
         return (sky_h * vec3<f32>(1.15, 1.05, 0.9) + glow * 1.3) * (k * select(drift, shade, layer == 0)) + mist;
     }
     let k = select(select(0.17, 0.36, layer == 1), 0.62, layer == 0);
-    return (sky_h + glow) * (k * shade) + mist;
+    let bare = (sky_h + glow) * (k * shade) + mist;
+    // Under snow the distant land turns pale: the far hills wholly, the
+    // wooded middle layer half, a bare middle mountain wholly (the near land
+    // has its own, see snow_cover).
+    if (u.snow > 0.0 && u.horizon != 2u && layer < 2) {
+        let far = layer == 0;
+        let white = snow_light(sky_h, glow) * (select(0.8, 1.5, far) * shade) + mist;
+        return mix(bare, white, u.snow * select(0.5, 1.0, far || u.horizon == 1u));
+    }
+    return bare;
+}
+
+// The light snow gives back: the horizon sky's, a little warmer, and more of
+// the aurora's than bare land takes.
+fn snow_light(sky_h: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
+    return sky_h * vec3<f32>(1.15, 1.05, 0.9) + glow * 1.3;
+}
+
+// Whether snow is laid on the near ground (the snowfield already is snow).
+fn ground_snows() -> bool {
+    return u.snow > 0.0 && u.horizon != 2u;
+}
+
+// The near ground's snow at height y.
+fn near_snow(y: f32, sky_h: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
+    return snow_light(sky_h, glow) * (2.3 * (0.45 + 0.55 * smoothstep(0.0, 0.1, y)));
+}
+
+// How much of a near-layer pixel at height y is snow: all of the ground up to
+// `ground`, and a thin cap under the outline `top`, on the trees and roof.
+fn snow_cover(y: f32, ground: f32, top: f32, px: f32) -> f32 {
+    let lying = 1.0 - smoothstep(ground - px, ground + px, y);
+    let cap = 0.9 * (1.0 - smoothstep(0.004, 0.012, top - y));
+    return u.snow * max(lying, cap);
 }
 
 // The lake at screen height y (below WATER): a blurred mirror of the sky,
@@ -736,6 +773,16 @@ fn fs_columns(in: VsOut) -> @location(0) vec4<f32> {
         p = screen_pos(in.uv);
     } else {
         p = vec2<f32>((in.pos.x / u.res.x - 0.5) * (u.res.x / u.res.y), 0.0);
+    }
+    // Rows 6 and 7: the near ground under the trees, on the stretch it is on
+    // and the one it is fading to, for the snow that lies on it. (One call for
+    // both: each copy of the land is slow to compile.)
+    if (row >= 6) {
+        if (!ground_snows()) {
+            return vec4<f32>(0.0);
+        }
+        let ground = near_ground(p.x + select(u.near_from, u.near_to, row == 7));
+        return vec4<f32>(ground, 0.0, 0.0, 0.0);
     }
     // The land's heights, worked out in one place for all the rows that need
     // them: a copy for each use makes the shader very slow to compile.
@@ -1447,6 +1494,10 @@ struct LandOut {
     // Where the cabin stands (x, foot) on the stretch the near land is on,
     // then on the one it is fading to (zeroes when there is no cabin).
     @location(8) cabin: vec4<f32>,
+    // The near ground's snow as the target stores it, and its dither step
+    // (zeroes when none lies).
+    @location(9) snow: vec3<f32>,
+    @location(10) snow_grain: vec3<f32>,
 };
 
 // Layer `layer`'s colour at height y as the target stores it. A *Srgb target
@@ -1484,6 +1535,13 @@ fn land_vertex(i: u32, srgb: bool) -> LandOut {
     out.grain2 = strip_grain(2, y, light, srgb);
     let rimmed = land_tone(2, y, light[0], light[1]) + rim_light();
     out.rim = select(encode(rimmed), vec3<f32>(1.0) - exp(-rimmed * 1.2), srgb) - out.tone2;
+    out.snow = vec3<f32>(0.0);
+    out.snow_grain = vec3<f32>(0.0);
+    if (ground_snows()) {
+        let white = near_snow(y, light[0], light[1]);
+        out.snow = select(encode(white), vec3<f32>(1.0) - exp(-white * 1.2), srgb);
+        out.snow_grain = select(vec3<f32>(1.0), 2.2 * pow(encode(white), vec3<f32>(1.2)), srgb);
+    }
     out.cabin = vec4<f32>(0.0);
     if (u.window > 0.0) {
         let from_x = cabin_x(u.near_from);
@@ -1514,16 +1572,43 @@ fn land_tops_at(x: i32, alt: bool) -> vec3<f32> {
     return tops;
 }
 
+// The near ground's height in column x (see rows 6 and 7 of fs_columns).
+fn ground_at(x: i32, alt: bool) -> f32 {
+    return textureLoad(land_cols, vec2<i32>(x, select(6, 7, alt)), 0).x;
+}
+
+// The near layer's colour (linear) with a share `cover` of snow over `dark`,
+// mixed as the target stores colours, so that it matches the solid ground's
+// (see land_color) exactly.
+fn snowed(dark: vec3<f32>, white: vec3<f32>, cover: f32, srgb: bool) -> vec3<f32> {
+    var a = encode(dark);
+    var b = encode(white);
+    if (srgb) {
+        a = pow(a, vec3<f32>(2.2));
+        b = pow(b, vec3<f32>(2.2));
+    }
+    var c = mix(a, b, cover);
+    if (srgb) {
+        c = pow(c, vec3<f32>(1.0 / 2.2));
+    }
+    return decode(c);
+}
+
 // The picture at `uv` where the land is not simply solid near ground: the
 // sky, upscaled from the offscreen texture, with the land drawn over it at
 // this pixel's own resolution (encoded, without dither where the sky shows).
 // `tops` are the layers' heights in this column, `x` the column and `px` one
 // target pixel in screen heights; `alt` says `tops` has the near land on the
 // stretch it is fading to.
-fn land_edge(uv: vec2<f32>, p: vec2<f32>, x: i32, last: i32, tops: vec3<f32>, px: f32, dither: f32, alt: bool) -> vec3<f32> {
+fn land_edge(uv: vec2<f32>, p: vec2<f32>, x: i32, last: i32, tops: vec3<f32>, px: f32, dither: f32, alt: bool, srgb: bool) -> vec3<f32> {
     let light = land_light();
     // The rim of aurora light just under the near trees' outline.
-    let lit = rim_light() * rim_weight(tops.z - p.y);
+    var lit = rim_light() * rim_weight(tops.z - p.y);
+    if (ground_snows()) {
+        let cover = snow_cover(p.y, ground_at(x, alt), tops.z, px);
+        let bare = land_tone(2, p.y, light[0], light[1]);
+        lit = snowed(bare + lit, near_snow(p.y, light[0], light[1]), cover, srgb) - bare;
+    }
     // A steep flank moves up or down by several pixels per column, so its
     // anti-aliasing ramp must be as tall as the step or it would saw.
     let run = abs(land_tops_at(min(x + 1, last), alt) - land_tops_at(max(x - 1, 0), alt));
@@ -1557,7 +1642,12 @@ fn land_color(in: LandOut, p: vec2<f32>, x: i32, last: i32, tops: vec3<f32>, px:
     if (p.y <= tops.z - m) {
         // Under the outline, within the rim's width, the aurora's light.
         let rim = select(0.0, rim_weight(tops.z - p.y), light_gain() > 0.0);
-        return in.tone2 + in.rim * rim + in.grain2 * dither;
+        if (!ground_snows()) {
+            return in.tone2 + in.rim * rim + in.grain2 * dither;
+        }
+        let cover = snow_cover(p.y, ground_at(x, alt), tops.z, px);
+        return mix(in.tone2 + in.rim * rim, in.snow, cover)
+            + mix(in.grain2, in.snow_grain, cover) * dither;
     }
     // Past the near layer's ramp the middle and far layers show; the lake's
     // surface (drawn over both) is the exception.
@@ -1569,7 +1659,7 @@ fn land_color(in: LandOut, p: vec2<f32>, x: i32, last: i32, tops: vec3<f32>, px:
             return in.tone0 + in.grain0 * dither;
         }
     }
-    let c = land_edge(in.uv, p, x, last, tops, px, dither, alt);
+    let c = land_edge(in.uv, p, x, last, tops, px, dither, alt, srgb);
     return select(c, pow(c, vec3<f32>(2.2)), srgb);
 }
 

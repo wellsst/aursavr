@@ -25,15 +25,16 @@ const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const COLUMNS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
 /// Rows of the per-column texture: 0 to 3 hold the sky's per-column values
-/// (one texel per offscreen column), and rows 4 and 5 the land's (one per
-/// target column): see `fs_columns` in aurora.wgsl.
-const COLUMN_ROWS: u32 = 6;
+/// (one texel per offscreen column), rows 4 and 5 the land's and rows 6 and 7
+/// the near ground under its trees (one per target column): see `fs_columns`
+/// in aurora.wgsl.
+const COLUMN_ROWS: u32 = 8;
 
 /// The land's band along the horizon is drawn as this many strips; the same
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (576 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (592 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -61,6 +62,8 @@ struct Uniforms {
     meteor_glow: f32,
     meteor_travel: f32,
     meteor_tail: f32,
+    snow: f32,
+    _snow_pad: [f32; 3],
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
@@ -122,6 +125,8 @@ impl Uniforms {
             meteor_glow: meteor.map_or(0.0, |m| m.glow),
             meteor_travel: meteor.map_or(0.0, |m| m.travel),
             meteor_tail: meteor.map_or(0.0, |m| m.tail),
+            snow: if real { p.snow } else { 0.0 },
+            _snow_pad: [0.0; 3],
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [
@@ -625,9 +630,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_576_bytes() {
+    fn uniform_block_is_592_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 576);
+        assert_eq!(size, 592);
         assert_eq!(size % 16, 0);
     }
 }

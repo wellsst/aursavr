@@ -162,6 +162,8 @@ pub struct SceneParams {
     pub meteor: Option<Meteor>,
     /// The firework bursts showing now.
     pub bursts: [Option<Burst>; LANES],
+    /// How much snow lies on the ground, 0..1.
+    pub snow: f32,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -244,6 +246,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         lights: 0.0,
         meteor: None,
         bursts: [None; LANES],
+        snow: 0.0,
     }
 }
 
@@ -258,6 +261,7 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.lights = today.lights;
     p.meteor = meteor(t, today.meteors_per_minute, p.seed);
     p.bursts = fireworks(t, today.fireworks_per_minute, today.burst_radius, p.seed);
+    p.snow = today.snow;
 }
 
 #[cfg(test)]
@@ -311,6 +315,19 @@ mod tests {
         assert!(shown(1, 1, Occasions::Auto) > 100);
         assert_eq!(shown(6, 15, Occasions::Auto), 0);
         assert_eq!(shown(12, 31, Occasions::Off), 0);
+    }
+
+    #[test]
+    fn decorate_brings_snow_in_winter_only() {
+        let lying = |month, day, occasions| {
+            let mut p = scene_params(&cfg(), 0.0, 1);
+            p.realism = Realism::Realistic;
+            decorate(&mut p, occasions, Some(Date { month, day }), 0.0);
+            p.snow
+        };
+        assert_eq!(lying(1, 10, Occasions::Auto), 1.0);
+        assert_eq!(lying(1, 10, Occasions::Off), 0.0);
+        assert_eq!(lying(6, 15, Occasions::Auto), 0.0);
     }
 
     #[test]
