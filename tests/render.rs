@@ -1249,3 +1249,22 @@ fn snow_shows_on_a_tiny_screen_and_not_in_efficient() {
     let snowy = SceneParams { snow: 1.0, snowfall: 1.0, flake_clock: 0.3, ..plain };
     assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &snowy));
 }
+
+#[test]
+fn the_middle_mountain_is_snowed_wholly() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Mountains);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { snow: 1.0, ..base }, size);
+    // The typical gain over the part of the picture the middle mountain fills.
+    let mut gains: Vec<i32> = (size.1 * 80 / 100..size.1 * 90 / 100)
+        .flat_map(|y| (size.0 / 4..size.0 / 2).map(move |x| ((y * size.0 + x) * 4) as usize))
+        .map(|i| luma(&with[i..i + 4]) as i32 - luma(&without[i..i + 4]) as i32)
+        .collect();
+    gains.sort_unstable();
+    let gain = gains[gains.len() / 2];
+    assert!(gain >= 35, "the middle mountain gained only {gain}");
+}
