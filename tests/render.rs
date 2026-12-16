@@ -37,7 +37,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         bursts: [None; 3],
         snow: 0.0,
         snowfall: 0.0,
-        flake_clock: 0.0,
+        loop_clock: 0.0,
     }
 }
 
@@ -1200,7 +1200,7 @@ fn flakes(
     clock: f32,
 ) -> Vec<usize> {
     let base = realistic(Horizon::Forest);
-    let snowing = SceneParams { snowfall: 1.0, flake_clock: clock, ..base };
+    let snowing = SceneParams { snowfall: 1.0, loop_clock: clock, ..base };
     let without = render_target(gpu, renderer, &base, format, size, size, scale);
     let with = render_target(gpu, renderer, &snowing, format, size, size, scale);
     brighter(&without, &with, 40)
@@ -1246,7 +1246,7 @@ fn snow_shows_on_a_tiny_screen_and_not_in_efficient() {
     let tiny = flakes(&gpu, &mut renderer, format, (152, 112), 1.0, 0.1);
     assert!(tiny.len() > 8, "the snow is lost ({})", tiny.len());
     let plain = params(6, Horizon::Pines);
-    let snowy = SceneParams { snow: 1.0, snowfall: 1.0, flake_clock: 0.3, ..plain };
+    let snowy = SceneParams { snow: 1.0, snowfall: 1.0, loop_clock: 0.3, ..plain };
     assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &snowy));
 }
 

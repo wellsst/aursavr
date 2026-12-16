@@ -3,7 +3,7 @@
 use crate::calendar::{occasion, Date};
 use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
-use crate::snow::{flake_clock, snowfall};
+use crate::snow::{loop_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
 
@@ -167,8 +167,8 @@ pub struct SceneParams {
     pub snow: f32,
     /// How heavily it is snowing, 0..1.
     pub snowfall: f32,
-    /// Where the falling flakes are in their loop, 0..1.
-    pub flake_clock: f32,
+    /// Where the flakes' and fireflies' loop is, 0..1.
+    pub loop_clock: f32,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -253,7 +253,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         bursts: [None; LANES],
         snow: 0.0,
         snowfall: 0.0,
-        flake_clock: 0.0,
+        loop_clock: 0.0,
     }
 }
 
@@ -271,7 +271,7 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.snow = today.snow;
     if today.snow > 0.0 {
         p.snowfall = snowfall(t);
-        p.flake_clock = flake_clock(t);
+        p.loop_clock = loop_clock(t);
     }
 }
 
@@ -334,7 +334,7 @@ mod tests {
             let mut p = scene_params(&cfg(), 0.0, 1);
             p.realism = Realism::Realistic;
             decorate(&mut p, occasions, Some(Date { month, day }), t);
-            (p.snow, p.snowfall, p.flake_clock)
+            (p.snow, p.snowfall, p.loop_clock)
         };
         let snowing = |month, day| (0..900).any(|t| at(month, day, Occasions::Auto, t as f32).1 > 0.5);
         assert_eq!(at(1, 10, Occasions::Auto, 0.0).0, 1.0);

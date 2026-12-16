@@ -194,7 +194,7 @@ fn main() {
             bursts: [None; 3],
             snow: 0.0,
             snowfall: 0.0,
-            flake_clock: 0.0,
+            loop_clock: 0.0,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         if forced_meteor.is_some() {
@@ -202,7 +202,7 @@ fn main() {
         }
         if let Some(lying) = forced_snow {
             (params.snow, params.snowfall) = (lying, 1.0);
-            params.flake_clock = aursavr::snow::flake_clock(time);
+            params.loop_clock = aursavr::snow::loop_clock(time);
         }
         if let Some(bursts) = forced_bursts {
             params.bursts = bursts;

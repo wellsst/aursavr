@@ -66,7 +66,7 @@ struct Uniforms {
     snowfall: f32,
     /// One target pixel in screen heights.
     target_px: f32,
-    flake_clock: f32,
+    loop_clock: f32,
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
@@ -131,7 +131,7 @@ impl Uniforms {
             snow: if real { p.snow } else { 0.0 },
             snowfall: if real { p.snowfall } else { 0.0 },
             target_px: 1.0 / target_height.max(1) as f32,
-            flake_clock: p.flake_clock,
+            loop_clock: p.loop_clock,
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [

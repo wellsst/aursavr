@@ -23,16 +23,17 @@ pub fn snowfall(t: f32) -> f32 {
     (level * level * (3.0 - 2.0 * level)) as f32
 }
 
-/// The flakes' clock repeats after this many seconds; each flake falls a
-/// whole number of times in it, so nothing jumps when it wraps.
-pub const FLAKE_LOOP: f64 = 600.0;
+/// The clock of the small moving things (flakes, fireflies) repeats after
+/// this many seconds; each does a whole number of rounds in it, so nothing
+/// jumps when it wraps.
+pub const CLOCK_LOOP: f64 = 600.0;
 
-/// Where `t` seconds is in the flakes' loop, 0..1.
-pub fn flake_clock(t: f32) -> f32 {
+/// Where `t` seconds is in that loop, 0..1.
+pub fn loop_clock(t: f32) -> f32 {
     if !t.is_finite() {
         return 0.0;
     }
-    ((f64::from(t).max(0.0) % FLAKE_LOOP / FLAKE_LOOP) as f32).min(0.999_999)
+    ((f64::from(t).max(0.0) % CLOCK_LOOP / CLOCK_LOOP) as f32).min(0.999_999)
 }
 
 #[cfg(test)]
@@ -78,12 +79,12 @@ mod tests {
     }
 
     #[test]
-    fn the_flakes_clock_loops() {
-        assert_eq!(flake_clock(0.0), 0.0);
-        assert_eq!(flake_clock(150.0), 0.25);
-        assert_eq!(flake_clock(750.0), 0.25);
+    fn the_clock_loops() {
+        assert_eq!(loop_clock(0.0), 0.0);
+        assert_eq!(loop_clock(150.0), 0.25);
+        assert_eq!(loop_clock(750.0), 0.25);
         for t in [f32::NAN, f32::INFINITY, -5.0, 1e30] {
-            assert!((0.0..1.0).contains(&flake_clock(t)), "{t}");
+            assert!((0.0..1.0).contains(&loop_clock(t)), "{t}");
             assert!((0.0..=1.0).contains(&snowfall(t)), "{t}");
         }
     }

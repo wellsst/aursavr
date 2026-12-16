@@ -61,7 +61,7 @@ struct Uniforms {
     snow: f32,           // how much snow lies on the ground, 0..1
     snowfall: f32,       // how heavily it is snowing, 0..1
     target_px: f32,      // one target pixel in screen heights
-    flake_clock: f32,    // where the falling flakes are in their loop, 0..1
+    loop_clock: f32,     // where the flakes' and fireflies' loop is, 0..1
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
@@ -1881,7 +1881,7 @@ fn fs_burst_srgb(in: BurstOut) -> @location(0) vec4<f32> {
 //
 // One small quad per flake, drawn over everything at the target's own
 // resolution, only while it snows. Each flake falls a whole number of screen
-// heights in one loop of u.flake_clock and sways as it goes.
+// heights in one loop of u.loop_clock and sways as it goes.
 
 struct FlakeOut {
     @builtin(position) pos: vec4<f32>,
@@ -1900,8 +1900,8 @@ fn vs_flake(@builtin(vertex_index) i: u32) -> FlakeOut {
     let falls = floor(14.0 + 10.0 * size + 6.0 * hash2(vec2<i32>(n, 1), 6101u));
     let sways = floor(60.0 + 60.0 * hash2(vec2<i32>(n, 2), 6101u));
     // (fract first, so that the loop closes exactly.)
-    let fallen = fract(hash2(vec2<i32>(n, 3), 6101u) + fract(u.flake_clock * falls));
-    let sway = 0.006 * sin(6.2831853 * (hash2(vec2<i32>(n, 4), 6101u) + fract(u.flake_clock * sways)));
+    let fallen = fract(hash2(vec2<i32>(n, 3), 6101u) + fract(u.loop_clock * falls));
+    let sway = 0.006 * sin(6.2831853 * (hash2(vec2<i32>(n, 4), 6101u) + fract(u.loop_clock * sways)));
     let centre = vec2<f32>((hash2(vec2<i32>(n, 5), 6101u) - 0.5) * aspect + sway, 1.02 - 1.04 * fallen);
     let radius = max(1.0, (0.0011 + 0.0019 * size * size) / u.target_px);
     // Flakes join one by one as it thickens and leave as it thins.
