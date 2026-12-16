@@ -96,7 +96,7 @@ const STRETCH_NEAR_MIN: f64 = 4.0;
 const STRETCH_NEAR_SPREAD: f64 = 8.0;
 
 /// A hash of `seed`, the stretch number `n` and a `salt`, in 0..1.
-fn stretch_unit(seed: u32, n: u32, salt: u32) -> f64 {
+pub(crate) fn stretch_unit(seed: u32, n: u32, salt: u32) -> f64 {
     f64::from(mix(mix(seed ^ salt).wrapping_add(n))) / 4_294_967_296.0
 }
 

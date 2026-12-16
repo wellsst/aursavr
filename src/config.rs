@@ -1,6 +1,6 @@
 //! User configuration: defaults, clamping and never-failing load/save.
 
-use crate::scene::{Dance, Detail, Horizon, Realism, TreeLight, TreeShape};
+use crate::scene::{Dance, Detail, Horizon, Occasions, Realism, TreeLight, TreeShape};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +31,8 @@ pub struct Config {
     pub tree_shape: TreeShape,
     /// How the aurora lights the land; Efficient ignores it.
     pub tree_light: TreeLight,
+    /// Whether the scene follows the calendar; Efficient ignores it.
+    pub occasions: Occasions,
     pub speed: f32,
     pub intensity: f32,
     pub camera_enabled: bool,
@@ -55,6 +57,7 @@ impl Default for Config {
             detail: Detail::Standard,
             tree_shape: TreeShape::Natural,
             tree_light: TreeLight::Soft,
+            occasions: Occasions::Auto,
             speed: 1.0,
             intensity: 1.0,
             camera_enabled: true,
@@ -164,6 +167,7 @@ impl Config {
             detail,
             tree_shape,
             tree_light,
+            occasions,
             speed,
             intensity,
             camera_enabled,
@@ -276,6 +280,7 @@ mod tests {
             detail: Detail::Rich,
             tree_shape: TreeShape::Simple,
             tree_light: TreeLight::Rich,
+            occasions: Occasions::Off,
             speed: 2.0,
             intensity: 0.75,
             camera_enabled: false,
@@ -684,5 +689,19 @@ mod tests {
     fn default_path_ends_with_aursavr_config() {
         let p = Config::default_path();
         assert!(p.ends_with(Path::new("aursavr").join("config.toml")));
+    }
+
+    #[test]
+    fn occasions_round_trips() {
+        assert_eq!(Config::default().occasions, Occasions::Auto);
+        let off = Config { occasions: Occasions::Off, ..Config::default() };
+        let text = toml::to_string(&off).unwrap();
+        assert!(text.contains("occasions = \"off\""), "{text}");
+        let dir = std::env::temp_dir().join(format!("aursavr-occasions-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        off.save_to(&path).unwrap();
+        let loaded = Config::load_from(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.occasions, Occasions::Off);
     }
 }

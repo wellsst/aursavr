@@ -161,6 +161,9 @@ fn main() {
             near_from: near[0],
             near_to: near[1],
             near_fade: near[2],
+            window: 0.0,
+            lights: 0.0,
+            meteor: None,
         };
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("dump") });

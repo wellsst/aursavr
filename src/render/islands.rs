@@ -241,6 +241,9 @@ mod tests {
             near_from: 0.0,
             near_to: 0.0,
             near_fade: 0.0,
+            window: 0.0,
+            lights: 0.0,
+            meteor: None,
         }
     }
 

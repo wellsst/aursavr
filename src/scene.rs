@@ -1,5 +1,7 @@
 //! What the renderer draws: the parameters of one frame of the scene.
 
+use crate::calendar::{occasion, Date};
+use crate::meteor::{meteor, Meteor};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
 
@@ -106,6 +108,19 @@ impl TreeLight {
     pub const ALL: [TreeLight; 3] = [TreeLight::Off, TreeLight::Soft, TreeLight::Rich];
 }
 
+/// Whether the scene follows the calendar (see [`decorate`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Occasions {
+    #[default]
+    Auto,
+    Off,
+}
+
+impl Occasions {
+    pub const ALL: [Occasions; 2] = [Occasions::Auto, Occasions::Off];
+}
+
 /// Everything the aurora shader needs to draw one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneParams {
@@ -138,6 +153,12 @@ pub struct SceneParams {
     pub near_from: f32,
     pub near_to: f32,
     pub near_fade: f32,
+    /// The cabin and its window, 0 (no cabin) to 1.
+    pub window: f32,
+    /// The share of the fairy lights that are lit, 0 to 1.
+    pub lights: f32,
+    /// The shooting star in flight, if any.
+    pub meteor: Option<Meteor>,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -216,7 +237,22 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         near_from: near.from,
         near_to: near.to,
         near_fade: near.fade,
+        window: 0.0,
+        lights: 0.0,
+        meteor: None,
     }
+}
+
+/// Add what the day calls for to `p`, at wall-clock time `t` seconds (not
+/// scaled by the aurora's speed). Only the Realistic look is decorated.
+pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t: f32) {
+    let (Occasions::Auto, Some(date), Realism::Realistic) = (occasions, date, p.realism) else {
+        return;
+    };
+    let today = occasion(date);
+    p.window = today.window;
+    p.lights = today.lights;
+    p.meteor = meteor(t, today.meteors_per_minute, p.seed);
 }
 
 #[cfg(test)]
@@ -225,6 +261,44 @@ mod tests {
 
     fn cfg() -> Config {
         Config::default()
+    }
+
+    #[test]
+    fn scene_params_alone_has_no_occasion() {
+        let p = scene_params(&cfg(), 500.0, 1);
+        assert_eq!((p.window, p.lights, p.meteor), (0.0, 0.0, None));
+    }
+
+    #[test]
+    fn decorate_only_when_auto_dated_and_realistic() {
+        let christmas = Some(Date { month: 12, day: 25 });
+        let plain = scene_params(&cfg(), 0.0, 1);
+        let dressed = |realism, occasions, date| {
+            let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 1);
+            decorate(&mut p, occasions, date, 0.0);
+            p
+        };
+        let on = dressed(Realism::Realistic, Occasions::Auto, christmas);
+        assert_eq!((on.window, on.lights), (1.0, 1.0));
+        for off in [
+            dressed(Realism::Realistic, Occasions::Off, christmas),
+            dressed(Realism::Realistic, Occasions::Auto, None),
+        ] {
+            assert_eq!(off, plain);
+        }
+        let efficient = dressed(Realism::Efficient, Occasions::Auto, christmas);
+        assert_eq!((efficient.window, efficient.lights, efficient.meteor), (0.0, 0.0, None));
+    }
+
+    #[test]
+    fn decorate_flies_meteors() {
+        let mut flown = 0;
+        for i in 0..3000 {
+            let mut p = scene_params(&cfg(), 0.0, 1);
+            decorate(&mut p, Occasions::Auto, Some(Date { month: 8, day: 12 }), i as f32 * 0.2);
+            flown += usize::from(p.meteor.is_some());
+        }
+        assert!(flown > 0, "no meteor in ten minutes of the Perseids");
     }
 
     #[test]
