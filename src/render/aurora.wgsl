@@ -495,6 +495,60 @@ fn window_over(c_in: vec3<f32>, q: vec2<f32>, px: f32) -> vec3<f32> {
     return c;
 }
 
+const BULB_R: f32 = 0.0022;
+const BULB_REACH: f32 = 0.0042; // the bulb and its halo
+
+// One fairy light `d` away, over the encoded colour `c`, if its night has
+// come: each bulb has its own place in the order (`key`), and the calendar
+// says how far down the order the lights have got (u.lights).
+fn bulb(c: vec3<f32>, d: vec2<f32>, key: vec2<i32>, px: f32) -> vec3<f32> {
+    let r = length(d);
+    if (r >= BULB_REACH) {
+        return c;
+    }
+    let turn = hash2(key, 8803u);
+    if (turn >= u.lights) {
+        return c;
+    }
+    let hue = hash2(key, 8807u);
+    var colour = vec3<f32>(1.0, 0.3, 0.22);      // red
+    if (hue > 0.75) {
+        colour = vec3<f32>(0.42, 0.65, 1.0);     // blue
+    } else if (hue > 0.5) {
+        colour = vec3<f32>(0.36, 0.95, 0.5);     // green
+    } else if (hue > 0.25) {
+        colour = vec3<f32>(1.0, 0.76, 0.32);     // amber
+    }
+    // A slow, gentle twinkle, each bulb in its own time.
+    let shine = 0.82 + 0.18 * sin(u.time * 1.3 + turn * 251.0);
+    let halo = 1.0 - r / BULB_REACH;
+    let core = 1.0 - smoothstep(BULB_R - px, BULB_R + px, r);
+    return mix(c + colour * (0.3 * halo * halo * shine), colour * shine, core);
+}
+
+// Bulbs just under the two slopes of the roof.
+fn roof_bulbs(c: vec3<f32>, q: vec2<f32>, px: f32) -> vec3<f32> {
+    let k = clamp(round(q.x / 0.0085), -3.0, 3.0);
+    let x = k * 0.0085;
+    return bulb(c, q - vec2<f32>(x, roof_height(x) - 0.004), vec2<i32>(i32(k), 0), px);
+}
+
+// Bulbs on tree `t`, in `rows` strings that climb gently to the right. Only
+// the bulb nearest to `q` is looked at: they are too far apart to overlap.
+fn tree_bulbs(c: vec3<f32>, q: vec2<f32>, t: vec3<f32>, rows: f32, tree: i32, px: f32) -> vec3<f32> {
+    let r = vec2<f32>(q.x - t.x, q.y);
+    let row = clamp(round((r.y - 0.25 * r.x) / 0.013) - 1.0, 0.0, rows - 1.0);
+    let shift = 0.5 * f32(i32(row) & 1);
+    let col = round(r.x / 0.009 - shift);
+    let x = (col + shift) * 0.009;
+    let y = (row + 1.0) * 0.013 + 0.25 * x;
+    // None hangs past the branches.
+    if (abs(x) >= t.z * (1.0 - y / t.y)) {
+        return c;
+    }
+    return bulb(c, r - vec2<f32>(x, y), vec2<i32>(i32(col) + 16 * tree, i32(row) + 1), px);
+}
+
 // The yard's paint over one stretch's colour `c_in` (in the target's
 // encoding): `cabin` is where that stretch's cabin stands (x, foot), and
 // `dark` the middle layer's colour, which the yard wears where the near land
@@ -507,11 +561,19 @@ fn decorate(c_in: vec3<f32>, p: vec2<f32>, cabin: vec2<f32>, dark: vec3<f32>, px
     var c = c_in;
     if (u.horizon == 2u) {
         let top = yard_height(q.x);
-        let inside = smoothstep(-px, 0.0, q.y) * (1.0 - smoothstep(top - px, top + px, q.y));
+        // As soft on steep flanks as the land's outline (see land_edge), or
+        // a pale fringe of snow would show round the dark shapes.
+        let soft = clamp(0.25 * abs(yard_height(q.x + px) - yard_height(q.x - px)), px, 4.0 * px);
+        let inside = smoothstep(-px, 0.0, q.y) * (1.0 - smoothstep(top - soft, top + soft, q.y));
         c = mix(c, dark, inside);
     }
     var seen = select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), srgb);
     seen = window_over(seen, q, px);
+    if (u.lights > 0.0) {
+        seen = roof_bulbs(seen, q, px);
+        seen = tree_bulbs(seen, q, TREE_A, 5.0, 1, px);
+        seen = tree_bulbs(seen, q, TREE_B, 3.0, 2, px);
+    }
     return to_target(seen, srgb);
 }
 

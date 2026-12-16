@@ -880,3 +880,34 @@ fn a_fade_with_the_cabin_has_no_step() {
         assert_eq!((start, end), (0, 0), "{hz:?}: a step at a fade's end");
     }
 }
+
+#[test]
+fn more_of_the_calendar_lights_more_bulbs() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    for hz in [Horizon::Pines, Horizon::Flat] {
+        let base = SceneParams { window: 1.0, ..realistic(hz) };
+        let dark = scene(&gpu, &mut renderer, &base, size);
+        let mut lit = |lights| {
+            let px = scene(&gpu, &mut renderer, &SceneParams { lights, ..base }, size);
+            changed_pixels(&dark, &px)
+        };
+        let (first, half, all) = (lit(0.1), lit(0.5), lit(1.0));
+        eprintln!("{hz:?}: {first}, {half}, {all} pixels lit");
+        assert!(first > 0, "{hz:?}: the first night lights nothing");
+        assert!(first < half && half < all, "{hz:?}: {first}, {half}, {all}");
+        assert!(all >= 200, "{hz:?}: all the lights hardly show ({all} pixels)");
+    }
+}
+
+#[test]
+fn no_lights_without_the_cabin() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let base = realistic(Horizon::Pines);
+    let lit = SceneParams { lights: 1.0, ..base };
+    assert!(render(&gpu, &mut renderer, &base) == render(&gpu, &mut renderer, &lit));
+}
