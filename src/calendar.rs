@@ -114,11 +114,13 @@ fn fireflies(date: Date) -> f32 {
     }
 }
 
-/// Halloween: the first pumpkin on 17 October, all of them on the 31st, the
-/// last on 6 November.
+/// Halloween: the first pumpkin on 17 October, six of the seven by the 30th,
+/// the last one only on the night itself, then one fewer each night to the
+/// 6th of November.
 fn halloween(date: Date) -> f32 {
     match (date.month, date.day) {
-        (10, d @ 17..=31) => f32::from(d - 16) / 15.0,
+        (10, d @ 17..=30) => 6.0 * f32::from(d - 16) / 98.0,
+        (10, 31) => 1.0,
         (11, d @ 1..=6) => 1.0 - f32::from(d) / 7.0,
         _ => 0.0,
     }
@@ -353,7 +355,12 @@ mod tests {
         for (m, d) in [(10, 1), (10, 16), (11, 7), (11, 30), (12, 25), (6, 15)] {
             assert_eq!(spooky(m, d), 0.0, "{m}-{d}");
         }
-        assert!(close(spooky(10, 17), 1.0 / 15.0), "{}", spooky(10, 17));
+        // The shader lights one pumpkin in seven for each seventh begun.
+        let pumpkins = |m, d| (spooky(m, d) * 7.0 - 0.001).ceil() as u8;
+        let nights: Vec<u8> = (17..=31).map(|d| pumpkins(10, d)).collect();
+        assert_eq!(nights, [1, 1, 2, 2, 3, 3, 3, 4, 4, 5, 5, 6, 6, 6, 7]);
+        let after: Vec<u8> = (1..=7).map(|d| pumpkins(11, d)).collect();
+        assert_eq!(after, [6, 5, 4, 3, 2, 1, 0]);
         assert_eq!(spooky(10, 31), 1.0);
         for day in 18..=31 {
             assert!(spooky(10, day) > spooky(10, day - 1), "10-{day}");
