@@ -1,8 +1,10 @@
+pub mod calendar;
 pub mod camera;
 pub mod cli;
 pub mod config;
 pub mod frame;
 pub mod log;
+pub mod meteor;
 pub mod power;
 #[cfg(windows)]
 pub mod preview;
