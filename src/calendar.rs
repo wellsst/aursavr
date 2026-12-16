@@ -30,8 +30,6 @@ const YEAR_DAYS: u16 = 366;
 
 /// Shooting stars per minute on an ordinary night.
 const BASE_RATE: f32 = 0.2;
-/// ... and at New Year's Eve, built up to from the 27th of December.
-const NEW_YEAR_RATE: f32 = 1.5;
 /// A shower builds (and dies away) over this many days.
 const SHOWER_REACH: f32 = 4.0;
 
@@ -93,9 +91,6 @@ fn meteor_rate(date: Date) -> f32 {
         let apart = today.abs_diff(day_of_year(Date { month, day }));
         let apart = f32::from(apart.min(YEAR_DAYS - apart));
         rate = rate.max(BASE_RATE + (peak - BASE_RATE) * (1.0 - apart / SHOWER_REACH).max(0.0));
-    }
-    if let (12, d @ 27..=31) = (date.month, date.day) {
-        rate = rate.max(BASE_RATE + (NEW_YEAR_RATE - BASE_RATE) * f32::from(d - 26) / 5.0);
     }
     rate
 }
@@ -188,10 +183,10 @@ mod tests {
         assert!(close(rate(8, 11), 0.2 + 1.05 * 0.75));
         assert!(close(rate(8, 12), 1.25));
         assert!(close(rate(8, 16), 0.2));
-        // Quadrantids (3 January) are already building on New Year's Eve, but
-        // New Year's Eve itself is busier.
-        assert!(close(rate(12, 31), 1.5));
-        assert!(rate(12, 27) < rate(12, 29) && rate(12, 29) < rate(12, 31));
+        // Quadrantids (3 January) are already building on New Year's Eve, which
+        // gets nothing extra of its own.
+        assert!(close(rate(12, 31), 0.2 + 0.8 * 0.25));
+        assert!(close(rate(12, 29), 0.2));
         assert!(close(rate(1, 1), 0.2 + 0.8 * 0.5), "{}", rate(1, 1));
         assert!(close(rate(1, 3), 1.0));
     }
