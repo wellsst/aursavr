@@ -22,6 +22,7 @@ fn main() {
         Mode::Run => aursavr::saver::run(Config::load()),
         #[cfg(not(windows))]
         Mode::Run => Err("the full-screen saver is Windows-only".into()),
+        Mode::Warm => aursavr::warm::run(),
     };
     if let Err(e) = result {
         // To stderr and, with a real %APPDATA%, to aursavr.log.

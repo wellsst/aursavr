@@ -185,6 +185,26 @@ public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, Syst
     Write-Host "skip: registry left unchanged because -Destination was given without -SetActive"
 }
 
+# ---- Warm up ---------------------------------------------------------------
+# Building the graphics shader takes most of a minute the first time. Do it now,
+# so the screensaver's first start does not sit on a black screen for that long.
+Write-Host "${prefix}run: `"$destScr`" /warm"
+if (-not $DryRun) {
+    Write-Host 'Preparing the graphics for first use; this can take a few minutes...'
+    try {
+        # Started directly: opening a .scr through the shell would run it full screen.
+        $info = New-Object System.Diagnostics.ProcessStartInfo $destScr, '/warm'
+        $info.UseShellExecute = $false
+        $warm = [System.Diagnostics.Process]::Start($info)
+        $warm.WaitForExit()
+        if ($warm.ExitCode -ne 0) {
+            Write-Host "note: that did not work (see aursavr.log); the screensaver will prepare itself when first run."
+        }
+    } catch {
+        Write-Host "note: could not run it ($($_.Exception.Message)); the screensaver will prepare itself when first run."
+    }
+}
+
 # ---- Summary ---------------------------------------------------------------
 $appData = if ($env:APPDATA) { Join-Path $env:APPDATA 'aursavr' } else { '%APPDATA%\aursavr' }
 Write-Host ''

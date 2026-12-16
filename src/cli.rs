@@ -7,6 +7,9 @@ pub enum Mode {
     Configure,
     /// `/p <hwnd>`: render into the preview window with this handle (> 0).
     Preview(isize),
+    /// `/warm`: build the renderer once and exit, so the graphics driver has
+    /// it cached before the saver is first needed. The install script runs it.
+    Warm,
 }
 
 /// Parse the screensaver arguments (program name excluded).
@@ -25,6 +28,7 @@ pub fn parse_args(args: &[String]) -> Mode {
     };
     match name {
         "s" => Mode::Run,
+        "warm" => Mode::Warm,
         "p" => inline_value
             .or(args.get(1).map(String::as_str))
             .and_then(|v| v.trim().parse::<isize>().ok())
@@ -117,6 +121,12 @@ mod tests {
         assert_eq!(parse(&["/"]), Mode::Configure);
         assert_eq!(parse(&["/ä"]), Mode::Configure);
         assert_eq!(parse(&["/\u{FFFD}"]), Mode::Configure);
+    }
+
+    #[test]
+    fn warm_flag_warms_up() {
+        assert_eq!(parse(&["/warm"]), Mode::Warm);
+        assert_eq!(parse(&["--WARM"]), Mode::Warm);
     }
 
     #[test]

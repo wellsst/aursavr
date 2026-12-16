@@ -911,3 +911,11 @@ fn no_lights_without_the_cabin() {
     let lit = SceneParams { lights: 1.0, ..base };
     assert!(render(&gpu, &mut renderer, &base) == render(&gpu, &mut renderer, &lit));
 }
+
+/// `/warm` builds everything the saver builds, with no window.
+#[test]
+fn warm_up_builds_the_renderer_without_a_window() {
+    if let Err(e) = aursavr::warm::run() {
+        panic!("{e}");
+    }
+}

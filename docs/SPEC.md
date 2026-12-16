@@ -70,7 +70,7 @@ Measured with the counter script in `docs/MEASURING.md` on the reference machine
 
 ## Open questions
 
-- A cold build of the shader (a new build, or the graphics driver's cache cleared) takes 45 to 60 seconds on the reference machine (measured 2026-12-16: about 62 s before occasions, 44 s with them). The saver does not answer input meanwhile, and Windows may show it as a window with a title bar. Not fixed; to be decided.
+- A cold build of the shader (a new build, or the graphics driver's cache cleared) takes 45 to 60 seconds on the reference machine (measured 2026-12-16: about 62 s before occasions, 44 s with them). The saver now builds it on a second thread: the screens are black and input ends the saver at once (before 2026-12-16 the windows stopped responding and Windows marked them "not responding"). `install.ps1` runs `aursavr.scr /warm` so that the first start after an install is quick. Still slow: the first start after a graphics driver update, and `/p` and `/c`, which still build on their window's thread.
 - The cost of occasions is not measured. Measure the real saver with `AURSAVR_DATE=12-25`.
 
 - Exact crate APIs (`wgpu`, `winit`, `egui`/`eframe`, `windows`) are to be checked against the installed versions before coding. Do not rely on memory.

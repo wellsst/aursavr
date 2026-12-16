@@ -27,6 +27,8 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
 This builds `target\release\aursavr.exe`, copies it to `%LOCALAPPDATA%\aursavr\aursavr.scr` (no admin needed) and makes it the current user's screensaver. Running it again overwrites the previous install.
 
+At the end it runs the installed file once with `/warm`, which opens no window and builds the graphics shader so the first screensaver start is quick. On the reference machine it has taken about half a minute to four minutes when nothing was cached. After a graphics driver update the first start builds it again, on a black screen that still closes when you touch the mouse or keyboard.
+
 **After installing, open Screen Saver Settings. If aursavr is not selected there, don't press OK or Apply in that dialog**: Windows may not list a saver installed outside System32, and what OK does in that case has not been tested here. It might switch your screensaver back to whatever the list shows. Use `aursavr.scr /c` for settings instead, or reinstall with `-System`.
 
 If a Group Policy sets the screensaver (common on work machines), it overrides these per-user settings and the install has no visible effect.
