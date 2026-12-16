@@ -25,6 +25,8 @@
 //!   time.
 //! - `AURSAVR_DATE=MM-DD` dresses the Realistic look for that day, and
 //!   `AURSAVR_METEOR=1` puts a shooting star in the sky.
+//! - `AURSAVR_FIREWORKS=1` sets off three big firework bursts, caught young,
+//!   half-way and fading.
 //! - `AURSAVR_DETAIL=light|standard|rich` picks the Realistic detail level.
 //! - `AURSAVR_TREES=simple|natural` picks the Realistic tree shape (default
 //!   natural), `AURSAVR_TREELIGHT=off|soft|rich` how the aurora lights the land
@@ -144,6 +146,13 @@ fn main() {
         },
     );
 
+    let forced_bursts = (std::env::var("AURSAVR_FIREWORKS").as_deref() == Ok("1")).then(|| {
+        [([-0.28, 0.6], 0.2, [1.0, 0.62, 0.18]), ([0.02, 0.52], 0.45, [0.22, 1.0, 0.38]), ([0.27, 0.64], 0.7, [1.0, 0.18, 0.12])]
+            .map(|(center, age, color)| {
+                Some(aursavr::fireworks::Burst { center, radius: 0.11, age, color, seed: age })
+            })
+    });
+
     let mut shoot = |horizon: Horizon, seed: u32, time: f32| -> Vec<u8> {
         let (camera, pan, near) = match cam_speed {
             Some(s) => {
@@ -177,10 +186,14 @@ fn main() {
             window: 0.0,
             lights: 0.0,
             meteor: None,
+            bursts: [None; 3],
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         if forced_meteor.is_some() {
             params.meteor = forced_meteor;
+        }
+        if let Some(bursts) = forced_bursts {
+            params.bursts = bursts;
         }
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("dump") });

@@ -17,11 +17,21 @@ pub struct Occasion {
     pub lights: f32,
     /// Shooting stars per minute, on average, on each screen.
     pub meteors_per_minute: f32,
+    /// Firework bursts per minute, on average, on each screen.
+    pub fireworks_per_minute: f32,
+    /// How far a burst's sparks fly, in screen heights.
+    pub burst_radius: f32,
 }
 
 impl Occasion {
     /// Nothing at all.
-    pub const NONE: Occasion = Occasion { window: 0.0, lights: 0.0, meteors_per_minute: 0.0 };
+    pub const NONE: Occasion = Occasion {
+        window: 0.0,
+        lights: 0.0,
+        meteors_per_minute: 0.0,
+        fireworks_per_minute: 0.0,
+        burst_radius: 0.0,
+    };
 }
 
 /// Month lengths, February with its leap day.
@@ -47,12 +57,41 @@ const SHOWERS: [(u8, u8, f32); 9] = [
     (12, 22, 0.6),  // Ursids
 ];
 
+/// Fireworks by how many days a date is from New Year's Eve or Day (0 on
+/// both): bursts per minute on each screen, and how far their sparks fly in
+/// screen heights. Occasional small ones far off, a show on the two days.
+const FIREWORKS: [(f32, f32); 11] = [
+    (12.0, 0.111),
+    (2.0, 0.063),
+    (1.75, 0.060),
+    (1.5, 0.057),
+    (1.25, 0.054),
+    (1.0, 0.052),
+    (0.8, 0.050),
+    (0.6, 0.049),
+    (0.45, 0.048),
+    (0.3, 0.047),
+    (0.125, 0.045),
+];
+
+fn fireworks(date: Date) -> (f32, f32) {
+    let apart = match (date.month, date.day) {
+        (12, d @ 21..=31) => 31 - d,
+        (1, d @ 1..=11) => d - 1,
+        _ => return (0.0, 0.0),
+    };
+    FIREWORKS[usize::from(apart)]
+}
+
 /// The occasion on `date`.
 pub fn occasion(date: Date) -> Occasion {
+    let (fireworks_per_minute, burst_radius) = fireworks(date);
     Occasion {
         window: window(date),
         lights: lights(date),
         meteors_per_minute: meteor_rate(date),
+        fireworks_per_minute,
+        burst_radius,
     }
 }
 
@@ -184,7 +223,7 @@ mod tests {
         assert!(close(rate(8, 12), 1.25));
         assert!(close(rate(8, 16), 0.2));
         // Quadrantids (3 January) are already building on New Year's Eve, which
-        // gets nothing extra of its own.
+        // gets nothing extra of its own: the fireworks mark that.
         assert!(close(rate(12, 31), 0.2 + 0.8 * 0.25));
         assert!(close(rate(12, 29), 0.2));
         assert!(close(rate(1, 1), 0.2 + 0.8 * 0.5), "{}", rate(1, 1));
@@ -195,6 +234,31 @@ mod tests {
     fn quiet_days_have_the_base_rate() {
         for (m, d) in [(3, 15), (6, 20), (9, 10)] {
             assert!(close(on(m, d).meteors_per_minute, 0.2), "{m}-{d}");
+        }
+    }
+
+    #[test]
+    fn fireworks_build_to_new_year_and_die_away() {
+        let at = |m, d| {
+            let o = on(m, d);
+            (o.fireworks_per_minute, o.burst_radius)
+        };
+        for (m, d) in [(3, 15), (7, 4), (12, 20), (1, 12)] {
+            assert_eq!(at(m, d), (0.0, 0.0), "{m}-{d}");
+        }
+        assert_eq!(at(12, 21), (0.125, 0.045));
+        assert_eq!(at(12, 26), (1.0, 0.052));
+        assert_eq!(at(12, 30), (2.0, 0.063));
+        assert_eq!(at(12, 31), (12.0, 0.111));
+        // The way down mirrors the way up.
+        assert_eq!(at(1, 1), at(12, 31));
+        for day in 21..=30 {
+            assert_eq!(at(12, day), at(1, 32 - day), "12-{day}");
+        }
+        // Every day is busier and bigger than the one before it.
+        for day in 22..=31 {
+            let (a, b) = (at(12, day - 1), at(12, day));
+            assert!(b.0 > a.0 && b.1 > a.1, "12-{day}");
         }
     }
 

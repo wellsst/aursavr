@@ -1,6 +1,7 @@
 //! What the renderer draws: the parameters of one frame of the scene.
 
 use crate::calendar::{occasion, Date};
+use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
@@ -159,6 +160,8 @@ pub struct SceneParams {
     pub lights: f32,
     /// The shooting star in flight, if any.
     pub meteor: Option<Meteor>,
+    /// The firework bursts showing now.
+    pub bursts: [Option<Burst>; LANES],
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -240,6 +243,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         window: 0.0,
         lights: 0.0,
         meteor: None,
+        bursts: [None; LANES],
     }
 }
 
@@ -253,6 +257,7 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.window = today.window;
     p.lights = today.lights;
     p.meteor = meteor(t, today.meteors_per_minute, p.seed);
+    p.bursts = fireworks(t, today.fireworks_per_minute, today.burst_radius, p.seed);
 }
 
 #[cfg(test)]
@@ -288,6 +293,24 @@ mod tests {
         }
         let efficient = dressed(Realism::Efficient, Occasions::Auto, christmas);
         assert_eq!((efficient.window, efficient.lights, efficient.meteor), (0.0, 0.0, None));
+    }
+
+    #[test]
+    fn decorate_sets_off_fireworks_only_around_new_year() {
+        let shown = |month, day, occasions| {
+            (0..600)
+                .filter(|&i| {
+                    let mut p = scene_params(&cfg(), 0.0, 1);
+                    p.realism = Realism::Realistic;
+                    decorate(&mut p, occasions, Some(Date { month, day }), i as f32 * 0.5);
+                    p.bursts.iter().any(Option::is_some)
+                })
+                .count()
+        };
+        assert!(shown(12, 31, Occasions::Auto) > 100);
+        assert!(shown(1, 1, Occasions::Auto) > 100);
+        assert_eq!(shown(6, 15, Occasions::Auto), 0);
+        assert_eq!(shown(12, 31, Occasions::Off), 0);
     }
 
     #[test]

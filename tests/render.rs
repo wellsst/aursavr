@@ -34,6 +34,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         window: 0.0,
         lights: 0.0,
         meteor: None,
+        bursts: [None; 3],
     }
 }
 
@@ -1012,4 +1013,118 @@ fn warm_up_builds_the_renderer_without_a_window() {
     if let Err(e) = aursavr::warm::run() {
         panic!("{e}");
     }
+}
+
+fn a_burst(center: [f32; 2], radius: f32, age: f32) -> aursavr::fireworks::Burst {
+    aursavr::fireworks::Burst { center, radius, age, color: [1.0, 0.62, 0.18], seed: 0.3 }
+}
+
+fn burst_in(p: SceneParams, b: aursavr::fireworks::Burst) -> SceneParams {
+    SceneParams { bursts: [None, Some(b), None], ..p }
+}
+
+/// The pixels that are brighter in `b` than in `a` by more than `by`.
+fn brighter(a: &[u8], b: &[u8], by: u32) -> Vec<usize> {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .enumerate()
+        .filter(|(_, (a, b))| luma(b) > luma(a) + by)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[test]
+fn a_burst_lights_only_the_sky_around_it() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let burst = burst_in(base, a_burst([0.1, 0.65], 0.11, 0.4));
+    let with = scene(&gpu, &mut renderer, &burst, size);
+    let lit = brighter(&without, &with, 40);
+    assert!(lit.len() > 200, "the burst hardly shows ({} pixels)", lit.len());
+    assert!(
+        without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) + 3 >= luma(a)),
+        "a burst darkened something"
+    );
+    assert!(land_rows(&without, size) == land_rows(&with, size), "the burst reaches the land");
+    // Nothing further from where it burst than its sparks fly and fall.
+    let (cx, cy) = (0.6 * size.0 as f32, (1.0 - 0.65) * size.1 as f32);
+    let reach = (0.11 + 0.04) * size.1 as f32;
+    for i in brighter(&without, &with, 3) {
+        let (x, y) = ((i as u32 % size.0) as f32, (i as u32 / size.0) as f32);
+        assert!((x - cx).abs() <= reach && (y - cy).abs() <= reach, "lit at {x},{y}");
+    }
+}
+
+#[test]
+fn the_land_hides_a_burst() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in [Horizon::Forest, Horizon::Lake] {
+        let base = realistic(hz);
+        let without = scene(&gpu, &mut renderer, &base, size);
+        let low = burst_in(base, a_burst([0.0, 0.045], 0.03, 0.4));
+        assert!(scene(&gpu, &mut renderer, &low, size) == without, "{hz:?}: shows through");
+    }
+}
+
+#[test]
+fn a_burst_fades_out() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let mut glow = |age| {
+        let p = burst_in(base, a_burst([0.0, 0.65], 0.11, age));
+        let with = scene(&gpu, &mut renderer, &p, size);
+        brighter(&without, &with, 40).len()
+    };
+    let (young, old) = (glow(0.3), glow(0.95));
+    assert!(young > 200 && young > 8 * old, "{young} pixels young, {old} old");
+}
+
+#[test]
+fn a_bursts_sparks_are_fine_at_the_screens_own_resolution() {
+    let Some(gpu) = gpu() else { return };
+    let size = (1280u32, 720u32);
+    let base = realistic(Horizon::Forest);
+    let burst = burst_in(base, a_burst([0.0, 0.65], 0.11, 0.4));
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let mut lit = |scale| {
+            let mut shot =
+                |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, scale);
+            brighter(&shot(&base), &shot(&burst), 60).len()
+        };
+        let (small_sky, full_sky) = (lit(0.32), lit(1.0));
+        assert!(full_sky > 300, "{format:?}: hardly shows ({full_sky})");
+        // The same sparks however small the sky is drawn.
+        assert!(small_sky.abs_diff(full_sky) * 10 < full_sky, "{format:?}: {small_sky} {full_sky}");
+        // Fine streaks with sky between them, not a filled disc.
+        let disc = std::f32::consts::PI * (0.11 * size.1 as f32).powi(2);
+        assert!((small_sky as f32) < 0.2 * disc, "{format:?}: {small_sky} of a disc of {disc}");
+    }
+}
+
+#[test]
+fn a_burst_shows_on_a_tiny_screen_and_not_in_efficient() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (152u32, 112u32);
+    let base = realistic(Horizon::Forest);
+    let burst = burst_in(base, a_burst([0.0, 0.65], 0.11, 0.4));
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let with = scene(&gpu, &mut renderer, &burst, size);
+    assert!(brighter(&without, &with, 40).len() > 15, "the burst is lost");
+    let plain = params(6, Horizon::Pines);
+    let flown = burst_in(plain, a_burst([0.0, 0.65], 0.11, 0.4));
+    assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &flown));
 }

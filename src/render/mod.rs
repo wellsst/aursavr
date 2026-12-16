@@ -10,6 +10,7 @@
 
 pub mod islands;
 
+use crate::fireworks;
 use crate::scene::{Dance, Detail, Horizon, Realism, SceneParams, TreeLight, TreeShape};
 
 const SHADER: &str = include_str!("aurora.wgsl");
@@ -32,7 +33,7 @@ const COLUMN_ROWS: u32 = 6;
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (480 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (576 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -62,6 +63,8 @@ struct Uniforms {
     meteor_tail: f32,
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
+    /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
+    bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
 }
 
@@ -120,6 +123,13 @@ impl Uniforms {
             meteor_travel: meteor.map_or(0.0, |m| m.travel),
             meteor_tail: meteor.map_or(0.0, |m| m.tail),
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
+            bursts: p.bursts.map(|b| match b.filter(|_| real) {
+                Some(b) => [
+                    [b.center[0], b.center[1], b.radius, b.age],
+                    [b.color[0], b.color[1], b.color[2], b.seed],
+                ],
+                None => [[0.0; 4]; 2],
+            }),
             // Efficient draws no islands: leave them all away.
             islands: match p.realism {
                 Realism::Efficient => [[[0.0; 4]; 4]; islands::MAX_ISLANDS],
@@ -150,6 +160,8 @@ pub struct Renderer {
     land_blit_pipeline: wgpu::RenderPipeline,
     /// Draws the shooting star over the finished picture.
     meteor_pipeline: wgpu::RenderPipeline,
+    /// Draws the firework bursts over it too.
+    burst_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     offscreen: Option<Offscreen>,
@@ -279,11 +291,12 @@ impl Renderer {
         );
         // An sRGB target encodes on write; the offscreen texture is already
         // encoded, so that variant decodes before writing.
-        let (blit_entry, land_vertex, land_entry, meteor_entry) = if target_format.is_srgb() {
-            ("fs_blit_srgb", "vs_land_srgb", "fs_land_blit_srgb", "fs_meteor_srgb")
-        } else {
-            ("fs_blit", "vs_land", "fs_land_blit", "fs_meteor")
-        };
+        let srgb = target_format.is_srgb();
+        let blit_entry = if srgb { "fs_blit_srgb" } else { "fs_blit" };
+        let land_vertex = if srgb { "vs_land_srgb" } else { "vs_land" };
+        let land_entry = if srgb { "fs_land_blit_srgb" } else { "fs_land_blit" };
+        let meteor_entry = if srgb { "fs_meteor_srgb" } else { "fs_meteor" };
+        let burst_entry = if srgb { "fs_burst_srgb" } else { "fs_burst" };
         // The upscale draws the sky's part of the picture; a second draw lays
         // the land over its band along the horizon at the target's resolution.
         let blit_pipeline = fullscreen_pipeline(
@@ -330,6 +343,16 @@ impl Renderer {
             Some(screen),
             "meteor pipeline",
         );
+        let burst_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_burst",
+            burst_entry,
+            target_format,
+            Some(screen),
+            "burst pipeline",
+        );
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("upscale sampler"),
@@ -352,6 +375,7 @@ impl Renderer {
             blit_pipeline,
             land_blit_pipeline,
             meteor_pipeline,
+            burst_pipeline,
             blit_layout,
             sampler,
             offscreen: None,
@@ -450,6 +474,10 @@ impl Renderer {
             if uniforms.meteor_glow > 0.0 {
                 pass.set_pipeline(&self.meteor_pipeline);
                 pass.draw(0..6, 0..1);
+            }
+            if uniforms.bursts.iter().any(|b| b[0][2] > 0.0) {
+                pass.set_pipeline(&self.burst_pipeline);
+                pass.draw(0..6 * fireworks::LANES as u32, 0..1);
             }
         }
     }
@@ -597,9 +625,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_480_bytes() {
+    fn uniform_block_is_576_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 480);
+        assert_eq!(size, 576);
         assert_eq!(size % 16, 0);
     }
 }

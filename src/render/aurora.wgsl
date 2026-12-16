@@ -26,6 +26,12 @@ struct IslandData {
     more: vec4<f32>,    // drift, lilt.xy, unused
 };
 
+// A firework burst (see src/fireworks.rs); all zeroes when there is none.
+struct BurstData {
+    place: vec4<f32>, // centre (x as a fraction of the width, y), radius, age
+    tint: vec4<f32>,  // colour, then a number that varies its sparks
+};
+
 struct Uniforms {
     pal0: vec4<f32>,      // lower fringe colour
     pal1: vec4<f32>,      // main curtain colour
@@ -53,6 +59,7 @@ struct Uniforms {
     meteor_travel: f32,  // how far its head has gone, in screen heights
     meteor_tail: f32,    // the length of its trail
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
+    bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
 
@@ -1643,19 +1650,24 @@ fn vs_meteor(@builtin(vertex_index) i: u32) -> VsOut {
     return out;
 }
 
-// The light to lay over the picture, encoded; black where the land hides it.
-fn meteor_pixel(uv: vec2<f32>) -> vec3<f32> {
-    let p = screen_pos(uv);
+// Whether the land or the lake is in front of the sky at screen position `p`.
+fn land_hides(uv: vec2<f32>, p: vec2<f32>, px: f32) -> bool {
     let dims = textureDimensions(land_cols);
-    let px = (u.res.x / u.res.y) / f32(dims.x);
     let last = i32(dims.x) - 1;
     let x = clamp(i32(uv.x * f32(dims.x)), 0, last);
     var tops = land_tops_at(x, false);
     if (u.near_fade > 0.0) {
         tops.z = max(tops.z, land_tops_at(x, true).z);
     }
-    let hidden = p.y < max(max(tops.x, tops.y), tops.z) + px || (u.horizon == 4u && p.y < WATER);
-    if (hidden) {
+    return p.y < max(max(tops.x, tops.y), tops.z) + px || (u.horizon == 4u && p.y < WATER);
+}
+
+// The light to lay over the picture, encoded; black where the land hides it.
+fn meteor_pixel(uv: vec2<f32>) -> vec3<f32> {
+    let p = screen_pos(uv);
+    let dims = textureDimensions(land_cols);
+    let px = (u.res.x / u.res.y) / f32(dims.x);
+    if (land_hides(uv, p, px)) {
         return vec3<f32>(0.0);
     }
     return encode(meteor_light(p, px));
@@ -1669,4 +1681,108 @@ fn fs_meteor(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_meteor_srgb(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(meteor_pixel(in.uv), vec3<f32>(2.2)), 1.0);
+}
+
+// ---- fireworks -------------------------------------------------------
+//
+// Like the shooting star, each burst is its own small draw at the target's
+// resolution, only while it shows. Its sparks fly straight out from a centre
+// that falls, so a pixel need only look at the sparks nearest its own angle.
+
+const SPARKS: i32 = 48;
+
+struct BurstOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) burst: u32,
+};
+
+// A rectangle around burst `i / 6`'s sparks; no area when there is none.
+@vertex
+fn vs_burst(@builtin(vertex_index) i: u32) -> BurstOut {
+    let n = i / 6u;
+    let place = u.bursts[n].place;
+    var out: BurstOut;
+    out.burst = n;
+    if (place.z <= 0.0) {
+        out.pos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    let aspect = u.res.x / u.res.y;
+    let c = vec2<f32>(place.x * aspect, place.y);
+    // Room for the glow, and below for the sparks' fall.
+    let lo = c - vec2<f32>(place.z, 1.45 * place.z) - 0.03;
+    let hi = c + vec2<f32>(place.z, place.z) + 0.03;
+    let k = band_corner(i % 6u);
+    let p = vec2<f32>(select(lo.x, hi.x, (k & 1u) == 1u), select(lo.y, hi.y, (k >> 1u) == 1u));
+    out.uv = vec2<f32>(p.x / aspect + 0.5, 1.0 - p.y);
+    out.pos = vec4<f32>(out.uv.x * 2.0 - 1.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// How far a spark has flown by age `a`, as a share of its whole flight: fast
+// at first, then slowing.
+fn spark_flight(a: f32) -> f32 {
+    return (1.0 - exp(-4.0 * a)) / (1.0 - exp(-4.0));
+}
+
+// How brightly spark `k` of burst `id` shows at `d` from the burst's centre,
+// its head and tail at most `head` and `tail` out.
+fn spark(d: vec2<f32>, k: i32, id: i32, head: f32, tail: f32, width: f32, age: f32) -> f32 {
+    let cell = vec2<i32>((k + SPARKS) % SPARKS, id);
+    let angle = (f32(k) + 0.9 * (hash2(cell, 6007u) - 0.5)) * 6.2831853 / f32(SPARKS);
+    let speed = 0.3 + 0.7 * pow(hash2(cell, 6011u), 0.6);
+    let dir = vec2<f32>(cos(angle), sin(angle));
+    let along = clamp(dot(d, dir), tail * speed, head * speed);
+    let off = length(d - dir * along);
+    let to_head = (along - tail * speed) / max((head - tail) * speed, 0.0001);
+    // Late in its life each spark glints on and off.
+    let glint = hash2(cell + vec2<i32>(0, i32(age * 40.0)), 6029u);
+    return exp(-off * off / (width * width)) * (0.15 + 0.85 * to_head * to_head)
+        * (1.0 - 0.6 * step(0.6, age) * glint);
+}
+
+fn burst_light(p: vec2<f32>, px: f32, b: BurstData) -> vec3<f32> {
+    let radius = b.place.z;
+    let age = b.place.w;
+    let aspect = u.res.x / u.res.y;
+    let d = p - vec2<f32>(b.place.x * aspect, b.place.y - 0.45 * radius * age * age);
+    let width = max(0.0009, 0.75 * px);
+    let head = radius * spark_flight(age);
+    let dist = length(d);
+    if (dist > head + 3.0 * width || dist < 0.00001) {
+        return vec3<f32>(0.0);
+    }
+    let tail = radius * spark_flight(max(age - 0.22, 0.0));
+    let nearest = i32(floor(atan2(d.y, d.x) / 6.2831853 * f32(SPARKS) + 0.5));
+    let id = i32(b.tint.w * 65535.0);
+    // (Written out, not looped: see CLAUDE.md on loops.)
+    let best = max(
+        spark(d, nearest - 1, id, head, tail, width, age),
+        max(spark(d, nearest, id, head, tail, width, age), spark(d, nearest + 1, id, head, tail, width, age)),
+    );
+    // White-hot at first, then its own colour, then gone.
+    let color = mix(b.tint.rgb, vec3<f32>(1.0), 0.3 * (1.0 - age) * (1.0 - age));
+    let fade = smoothstep(0.0, 0.05, age) * pow(1.0 - age, 1.2);
+    return color * (1.8 * best * fade);
+}
+
+// The light to lay over the picture, encoded; black where the land hides it.
+fn burst_pixel(in: BurstOut) -> vec3<f32> {
+    let p = screen_pos(in.uv);
+    let px = (u.res.x / u.res.y) / f32(textureDimensions(land_cols).x);
+    if (land_hides(in.uv, p, px)) {
+        return vec3<f32>(0.0);
+    }
+    return encode(burst_light(p, px, u.bursts[in.burst]));
+}
+
+@fragment
+fn fs_burst(in: BurstOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(burst_pixel(in), 1.0);
+}
+
+@fragment
+fn fs_burst_srgb(in: BurstOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(burst_pixel(in), vec3<f32>(2.2)), 1.0);
 }

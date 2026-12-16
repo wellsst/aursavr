@@ -2,6 +2,7 @@ pub mod calendar;
 pub mod camera;
 pub mod cli;
 pub mod config;
+pub mod fireworks;
 pub mod frame;
 pub mod log;
 pub mod meteor;
