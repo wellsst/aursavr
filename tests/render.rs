@@ -770,6 +770,74 @@ fn a_meteor_brightens_only_the_sky() {
 }
 
 #[test]
+fn a_meteor_is_a_fine_line_at_the_screens_own_resolution() {
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (1280u32, 720u32);
+        let base = realistic(Horizon::Forest);
+        // Flying level along a boundary between two pixel rows, head at x = 0.
+        let level = aursavr::meteor::Meteor { start: [-0.15, 0.8], dir: [1.0, 0.0], ..a_meteor() };
+        // The sky drawn small, as on a big screen.
+        let mut shot = |p: &SceneParams| {
+            render_target(&gpu, &mut renderer, p, format, size, size, 0.32)
+        };
+        let without = shot(&base);
+        let with = shot(&SceneParams { meteor: Some(level), ..base });
+        // Just behind the head, where it is brightest.
+        let x = size.0 / 2 - 16;
+        let gain: Vec<u32> = (0..size.1)
+            .map(|y| {
+                let i = ((y * size.0 + x) * 4) as usize;
+                luma(&with[i..i + 4]).saturating_sub(luma(&without[i..i + 4]))
+            })
+            .collect();
+        let peak = gain.iter().copied().max().unwrap_or(0);
+        assert!(peak > 100, "{format:?}: the meteor hardly shows ({peak})");
+        let rows = gain.iter().filter(|&&g| g > peak / 2).count();
+        assert!(rows <= 2, "{format:?}: the meteor is {rows} rows thick");
+    }
+}
+
+#[test]
+fn a_meteors_glow_is_whole_on_a_tiny_screen() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    // The size of the preview pane in Windows' screensaver dialog.
+    let size = (152u32, 112u32);
+    let base = realistic(Horizon::Forest);
+    let level = aursavr::meteor::Meteor { start: [-0.15, 0.75], dir: [1.0, 0.0], ..a_meteor() };
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { meteor: Some(level), ..base }, size);
+    // Its soft edge reaches two rows either side of the line, at row 28.
+    let x = size.0 / 2 - 3;
+    let rows = (0..size.1)
+        .filter(|y| {
+            let i = ((y * size.0 + x) * 4) as usize;
+            luma(&with[i..i + 4]) > luma(&without[i..i + 4]) + 20
+        })
+        .count();
+    assert!(rows >= 4, "the glow is cut to {rows} rows");
+}
+
+#[test]
+fn the_land_hides_a_meteor() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    // Flying level, low down in the near forest and in the lake.
+    let low = aursavr::meteor::Meteor { start: [-0.15, 0.05], dir: [1.0, 0.0], ..a_meteor() };
+    for hz in [Horizon::Forest, Horizon::Lake] {
+        let base = realistic(hz);
+        let without = scene(&gpu, &mut renderer, &base, size);
+        let with = scene(&gpu, &mut renderer, &SceneParams { meteor: Some(low), ..base }, size);
+        assert!(without == with, "{hz:?}: the meteor shows through the land");
+    }
+}
+
+#[test]
 fn efficient_ignores_the_meteor() {
     let Some(gpu) = gpu() else { return };
     let mut renderer =

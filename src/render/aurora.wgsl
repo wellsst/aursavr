@@ -187,17 +187,15 @@ fn stars(p: vec2<f32>) -> f32 {
 }
 
 // The shooting star in flight: a bright head, its trail fading behind it.
-// (Realistic only; `p` is the screen position, so it ignores the camera.)
-fn meteor_light(p: vec2<f32>) -> vec3<f32> {
-    if (u.meteor_glow <= 0.0) {
-        return vec3<f32>(0.0);
-    }
+// (Realistic only; `p` is the screen position, so it ignores the camera, and
+// `px` one target pixel in screen heights.)
+fn meteor_light(p: vec2<f32>, px: f32) -> vec3<f32> {
     let start = vec2<f32>(u.meteor_place.x * u.res.x / u.res.y, u.meteor_place.y);
     let dir = u.meteor_place.zw;
     let head = start + dir * u.meteor_travel;
     let back = clamp(dot(head - p, dir), 0.0, u.meteor_tail);
     let off = length(p - (head - dir * back));
-    let width = max(0.0016, 0.9 / u.res.y);
+    let width = max(0.0011, 0.9 * px);
     let fade = 1.0 - back / max(u.meteor_tail, 0.0001);
     let shine = u.meteor_glow * fade * fade * exp(-off * off / (width * width));
     return vec3<f32>(0.85, 0.92, 1.0) * (1.2 * shine);
@@ -1343,7 +1341,6 @@ fn realistic(in: VsOut, p: vec2<f32>, col0: vec4<f32>, col1: vec4<f32>) -> vec4<
     }
     let sky = sky_pos(p);
     c += vec3<f32>(0.85, 0.9, 1.0) * stars(sky) * smoothstep(0.05, 0.3, p.y) * (1.0 - clamp(lum * 1.5, 0.0, 0.8));
-    c += meteor_light(p);
 
     return finish(c, in.pos.xy);
 }
@@ -1619,4 +1616,57 @@ fn fs_land_blit(in: LandOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_land_blit_srgb(in: LandOut) -> @location(0) vec4<f32> {
     return land_pixel(in, true);
+}
+
+// ---- the shooting star -----------------------------------------------
+//
+// Its own small draw over the finished picture, only while one is in flight.
+// It is drawn at the target's own resolution to stay a fine line (in the small
+// offscreen sky it was either thick or beaded), and apart from the other
+// shaders so that it adds nothing to them.
+
+// A rectangle just around the head and its trail, with room for
+// their glow even on the tiny preview pane.
+@vertex
+fn vs_meteor(@builtin(vertex_index) i: u32) -> VsOut {
+    let aspect = u.res.x / u.res.y;
+    let start = vec2<f32>(u.meteor_place.x * aspect, u.meteor_place.y);
+    let head = start + u.meteor_place.zw * u.meteor_travel;
+    let end = head - u.meteor_place.zw * u.meteor_tail;
+    let lo = min(head, end) - 0.03;
+    let hi = max(head, end) + 0.03;
+    let k = band_corner(i);
+    let p = vec2<f32>(select(lo.x, hi.x, (k & 1u) == 1u), select(lo.y, hi.y, (k >> 1u) == 1u));
+    var out: VsOut;
+    out.uv = vec2<f32>(p.x / aspect + 0.5, 1.0 - p.y);
+    out.pos = vec4<f32>(out.uv.x * 2.0 - 1.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// The light to lay over the picture, encoded; black where the land hides it.
+fn meteor_pixel(uv: vec2<f32>) -> vec3<f32> {
+    let p = screen_pos(uv);
+    let dims = textureDimensions(land_cols);
+    let px = (u.res.x / u.res.y) / f32(dims.x);
+    let last = i32(dims.x) - 1;
+    let x = clamp(i32(uv.x * f32(dims.x)), 0, last);
+    var tops = land_tops_at(x, false);
+    if (u.near_fade > 0.0) {
+        tops.z = max(tops.z, land_tops_at(x, true).z);
+    }
+    let hidden = p.y < max(max(tops.x, tops.y), tops.z) + px || (u.horizon == 4u && p.y < WATER);
+    if (hidden) {
+        return vec3<f32>(0.0);
+    }
+    return encode(meteor_light(p, px));
+}
+
+@fragment
+fn fs_meteor(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(meteor_pixel(in.uv), 1.0);
+}
+
+@fragment
+fn fs_meteor_srgb(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(meteor_pixel(in.uv), vec3<f32>(2.2)), 1.0);
 }

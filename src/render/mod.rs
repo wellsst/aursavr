@@ -148,6 +148,8 @@ pub struct Renderer {
     aurora_layout: wgpu::BindGroupLayout,
     blit_pipeline: wgpu::RenderPipeline,
     land_blit_pipeline: wgpu::RenderPipeline,
+    /// Draws the shooting star over the finished picture.
+    meteor_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     offscreen: Option<Offscreen>,
@@ -262,6 +264,7 @@ impl Renderer {
             "vs_fullscreen",
             "fs_columns",
             COLUMNS_FORMAT,
+            None,
             "columns pipeline",
         );
         let aurora_pipeline = fullscreen_pipeline(
@@ -271,14 +274,15 @@ impl Renderer {
             "vs_fullscreen",
             "fs_aurora",
             OFFSCREEN_FORMAT,
+            None,
             "aurora pipeline",
         );
         // An sRGB target encodes on write; the offscreen texture is already
         // encoded, so that variant decodes before writing.
-        let (blit_entry, land_vertex, land_entry) = if target_format.is_srgb() {
-            ("fs_blit_srgb", "vs_land_srgb", "fs_land_blit_srgb")
+        let (blit_entry, land_vertex, land_entry, meteor_entry) = if target_format.is_srgb() {
+            ("fs_blit_srgb", "vs_land_srgb", "fs_land_blit_srgb", "fs_meteor_srgb")
         } else {
-            ("fs_blit", "vs_land", "fs_land_blit")
+            ("fs_blit", "vs_land", "fs_land_blit", "fs_meteor")
         };
         // The upscale draws the sky's part of the picture; a second draw lays
         // the land over its band along the horizon at the target's resolution.
@@ -289,6 +293,7 @@ impl Renderer {
             "vs_sky",
             blit_entry,
             target_format,
+            None,
             "blit pipeline",
         );
         let land_blit_pipeline = fullscreen_pipeline(
@@ -298,7 +303,32 @@ impl Renderer {
             land_vertex,
             land_entry,
             target_format,
+            None,
             "land blit pipeline",
+        );
+
+        // Laid over the picture as light is: it brightens and never passes white.
+        let screen = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let meteor_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_meteor",
+            meteor_entry,
+            target_format,
+            Some(screen),
+            "meteor pipeline",
         );
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -321,6 +351,7 @@ impl Renderer {
             aurora_layout,
             blit_pipeline,
             land_blit_pipeline,
+            meteor_pipeline,
             blit_layout,
             sampler,
             offscreen: None,
@@ -349,11 +380,8 @@ impl Renderer {
         self.ensure_offscreen(scaled, size.0.clamp(1, max_dim));
         let offscreen = self.offscreen.as_ref().expect("offscreen ensured above");
 
-        self.queue.write_buffer(
-            &self.uniform_buffer,
-            0,
-            bytemuck::bytes_of(&Uniforms::new(params, scaled)),
-        );
+        let uniforms = Uniforms::new(params, scaled);
+        self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -419,6 +447,10 @@ impl Renderer {
             pass.draw(0..6, 0..1);
             pass.set_pipeline(&self.land_blit_pipeline);
             pass.draw(0..6 * LAND_STRIPS, 0..1);
+            if uniforms.meteor_glow > 0.0 {
+                pass.set_pipeline(&self.meteor_pipeline);
+                pass.draw(0..6, 0..1);
+            }
         }
     }
 
@@ -510,6 +542,7 @@ fn fullscreen_pipeline(
     vertex_entry: &str,
     fragment_entry: &str,
     format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
     label: &str,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -535,7 +568,7 @@ fn fullscreen_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
+                blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
