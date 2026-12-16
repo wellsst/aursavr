@@ -12,7 +12,8 @@
 use aursavr::config::Config;
 use aursavr::frame::budgeted_scale;
 use aursavr::render::Renderer;
-use aursavr::scene::scene_params;
+use aursavr::calendar::parse_date;
+use aursavr::scene::{decorate, scene_params};
 use std::time::{Duration, Instant};
 
 fn main() {
@@ -108,6 +109,9 @@ fn main() {
         info.name, info.backend
     );
 
+    // AURSAVR_DATE=MM-DD dresses the scene for that day; without it the bench
+    // is the same on any day of the year.
+    let date = std::env::var("AURSAVR_DATE").ok().and_then(|v| parse_date(&v));
     let interval = Duration::from_secs(1) / fps.max(1);
     let start = Instant::now();
     let mut next = start;
@@ -116,7 +120,8 @@ fn main() {
         let rounds = (frames / targets.len().max(1) as u64) as f32;
         let t = start.elapsed().as_secs_f32() + t0 + rounds * tstep;
         for (renderer, view, size, seed) in &mut targets {
-            let params = scene_params(&cfg, t, *seed);
+            let mut params = scene_params(&cfg, t, *seed);
+            decorate(&mut params, cfg.occasions, date, t);
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bench") });
             renderer.render(&mut encoder, view, *size, budgeted_scale(scale, *size), &params);

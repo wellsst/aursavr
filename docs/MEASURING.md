@@ -39,7 +39,7 @@ Get-Content err.txt                               # screens, backend, fps, frame
 
 ### Headless bench (for comparing renderer changes)
 
-`cargo run --release --example bench -- [seconds] [fps] [scale] [WxH ...]` renders into offscreen targets (default 3440x1440 and 1920x1080, budgeted as the saver does) at an exact frame rate, with no window and no present. Sample its process with the same counters. Its frame rate is exact and nothing outside the process can throttle it, so it is the stable way to compare shader or renderer changes. It leaves out the present cost, so it reads lower than the real saver. It follows the config defaults, so it benches the Realistic look: set `AURSAVR_REALISM=0` to bench Efficient, and `AURSAVR_DANCE=0|1|2` (Calm, Rolling, Substorm) to pick the Realistic motion style.
+`cargo run --release --example bench -- [seconds] [fps] [scale] [WxH ...]` renders into offscreen targets (default 3440x1440 and 1920x1080, budgeted as the saver does) at an exact frame rate, with no window and no present. Sample its process with the same counters. Its frame rate is exact and nothing outside the process can throttle it, so it is the stable way to compare shader or renderer changes. It leaves out the present cost, so it reads lower than the real saver. It follows the config defaults, so it benches the Realistic look: set `AURSAVR_REALISM=0` to bench Efficient, and `AURSAVR_DANCE=0|1|2` (Calm, Rolling, Substorm) to pick the Realistic motion style. The bench ignores the calendar unless `AURSAVR_DATE=MM-DD` names a day; the real saver follows today's date unless that variable names another, so set `$env:AURSAVR_DATE = '12-25'` to measure the fullest scene.
 
 ## Caveats
 

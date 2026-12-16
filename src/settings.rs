@@ -13,7 +13,11 @@
 use crate::config::{Config, PaletteChoice};
 use crate::frame::is_supported_format;
 use crate::render::Renderer;
-use crate::scene::{scene_params, Dance, Detail, Horizon, Realism, SceneParams, TreeLight, TreeShape};
+use crate::calendar;
+use crate::scene::{
+    decorate, scene_params, Dance, Detail, Horizon, Occasions, Realism, SceneParams, TreeLight,
+    TreeShape,
+};
 use eframe::egui;
 use eframe::egui_wgpu;
 use std::path::{Path, PathBuf};
@@ -324,6 +328,7 @@ impl SettingsView {
         let wall = now.duration_since(self.start).as_secs_f32();
         let mut params = scene_params(&cfg, wall, PREVIEW_SEED);
         params.time = self.anim_time;
+        decorate(&mut params, cfg.occasions, calendar::today(), wall);
         params
     }
 }
@@ -442,6 +447,13 @@ fn tree_light_name(l: TreeLight) -> &'static str {
         TreeLight::Off => "Off",
         TreeLight::Soft => "Soft",
         TreeLight::Rich => "Rich (strongest)",
+    }
+}
+
+fn occasions_name(o: Occasions) -> &'static str {
+    match o {
+        Occasions::Auto => "Auto (follow the calendar)",
+        Occasions::Off => "Off",
     }
 }
 
@@ -573,6 +585,22 @@ fn look_rows(ui: &mut egui::Ui, cfg: &mut Config, custom: &mut [[u8; 3]; 3]) {
                 .show_ui(ui, |ui| {
                     for l in TreeLight::ALL {
                         ui.selectable_value(&mut cfg.tree_light, l, tree_light_name(l));
+                    }
+                })
+                .response
+        },
+    );
+    row(
+        ui,
+        if cfg.realism == Realism::Realistic { "Occasions" } else { "Occasions (Realistic only)" },
+        cfg.realism == Realism::Realistic,
+        Some("Follow the year: a cabin in winter, fairy lights that build up to Christmas, and shooting stars that come more often on meteor shower nights."),
+        |ui| {
+            egui::ComboBox::from_id_salt("occasions")
+                .selected_text(occasions_name(cfg.occasions))
+                .show_ui(ui, |ui| {
+                    for o in Occasions::ALL {
+                        ui.selectable_value(&mut cfg.occasions, o, occasions_name(o));
                     }
                 })
                 .response
@@ -916,6 +944,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn every_occasions_setting_has_a_distinct_name() {
+        let names: Vec<_> = Occasions::ALL.iter().map(|o| occasions_name(*o)).collect();
+        assert_eq!(names.len(), 2);
+        assert_ne!(names[0], names[1]);
+    }
 
     #[test]
     fn advance_scales_by_speed() {

@@ -12,6 +12,11 @@ Anyone on Windows 10 or 11. It was published as open source (MIT OR Apache-2.0) 
 
 - Windows `.scr` screensaver that honours the standard arguments: `/s` (run), `/c` (configure), `/p <hwnd>` (preview pane).
 - Scene: aurora over a starfield, with a layered, hazy landscape horizon (hills and trees, forest edge, lake shore, mountain ridges or snowfield). Two looks: **Efficient** (the original cheap per-column curtains) and **Realistic** (the default), which draws up to five independent aurora islands in a 3D sky, each with soft faded edges, born, drifting, curling or pulsing, and fading out on its own timeline.
+- Occasions (Realistic only, `occasions = auto` by default, `off` to stop them; northern hemisphere). The date is the local one.
+  - A cabin with a warm window and two small conifers stands on the nearest ground from 1 December to the end of February, moving only with the foreground's cross-fade. It is dim from 1 to 12 December and a little lower from 6 January.
+  - Fairy lights on it: none to 12 December, more each night from the 13th to the 24th, all on the 25th and 26th, a little fewer each night to the 31st, then going out from 1 January, the last on the 5th.
+  - Shooting stars all year, about one every two and a half minutes on each screen, more often around the real meteor showers and towards New Year's Eve.
+  - Later slices, in order: fireworks at New Year, winter snow (settled, then falling), fireflies, Halloween, the moon's phase, wildlife.
 - A slow camera drift: the sky drifts, and the far and middle landscape layers shift against it and each other (far ridge slowest), with no repeated seam. The nearest layer (the foreground trees) does not move, since a slow creep made its thin treetops shimmer: it holds still for about four to six minutes at speed 1, then cross-fades over about 25 seconds to a different stretch of ground (the speed setting scales both). This is on by default, with an on/off toggle (off: nothing moves, no dissolve) and a speed setting. In a hold it costs what the old pan did, a per-column offset. During a fade (about 25 seconds in every five or six minutes) every land-band pixel between the two stretches' near outlines is shaded twice at full resolution, which a code review estimated at roughly 3% to 10% of the frame on the pines, lake and forest horizons (not measured); the pictures at a fade's two ends are the holds' own pictures, so there is no step.
 - Multi-monitor: an independent aurora per screen, each with its own random seed. An option blanks secondary monitors.
 - If the GPU is unavailable, or only a software (CPU) adapter is available, the saver shows black windows that still exit on input, and logs why, rather than exiting at once. *(A deliberate deviation from the plan's wording, which said to exit.)*
@@ -57,13 +62,16 @@ Measured with the counter script in `docs/MEASURING.md` on the reference machine
 ## Roadmap ideas (not v1)
 
 - A fuller lake scene: the Lake shore horizon has a faint mirror of the aurora; a proper reflection (ripples, moving highlights) is not done.
-- Moon phases and shooting stars.
+- Moon phases.
 - A sky driven by real location and time, so it matches tonight.
 - Aurora intensity that follows the live space-weather (Kp) index.
 - Weather: clouds, and a snowfall option.
 - A proper installer, and a Microsoft Store listing, if it is shared publicly.
 
 ## Open questions
+
+- A cold build of the shader (a new build, or the graphics driver's cache cleared) takes 45 to 60 seconds on the reference machine (measured 2026-12-16: about 62 s before occasions, 44 s with them). The saver does not answer input meanwhile, and Windows may show it as a window with a title bar. Not fixed; to be decided.
+- The cost of occasions is not measured. Measure the real saver with `AURSAVR_DATE=12-25`.
 
 - Exact crate APIs (`wgpu`, `winit`, `egui`/`eframe`, `windows`) are to be checked against the installed versions before coding. Do not rely on memory.
 - ~~Does the `/p` preview pane need a separate lightweight render path?~~ No (a spike during v1): the shared renderer in a winit child window of the `/p` HWND, at 15 fps, measured about 1% GPU (3D engine) and about 0.25 CPU-seconds per 10 s in a debug build. At scale 0.25 the 152×112 pane renders at only 38×28 pixels and looks blocky, so use scale 0.5–1.0 there; the pane is so small that this is still cheap.

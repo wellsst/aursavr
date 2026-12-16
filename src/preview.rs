@@ -12,7 +12,8 @@ use crate::frame::{
     SurfaceState,
 };
 use crate::render::Renderer;
-use crate::scene::scene_params;
+use crate::calendar;
+use crate::scene::{decorate, scene_params};
 use std::num::NonZeroIsize;
 use std::sync::Arc;
 use std::time::Instant;
@@ -189,7 +190,8 @@ impl PreviewApp {
         gpu.failures = 0;
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let t = self.start.elapsed().as_secs_f32();
-        let params = scene_params(&self.cfg, t, PREVIEW_SEED);
+        let mut params = scene_params(&self.cfg, t, PREVIEW_SEED);
+        decorate(&mut params, self.cfg.occasions, calendar::today(), t);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("preview") });

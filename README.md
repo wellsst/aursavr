@@ -34,9 +34,10 @@ Needs Windows 10 or 11 and a GPU with Vulkan or DirectX 12 drivers. Without one 
 ## What it does
 
 - **Two looks.** *Realistic* (the default) draws up to five independent aurora islands in a 3D sky, each born, drifting, curling and fading on its own timeline, with the aurora lighting the trees. *Efficient* is the cheap per-column look. On battery, Realistic is drawn as Efficient at a lower frame rate and resolution.
+- **The time of year** (Realistic only, northern hemisphere). A cabin with a warm window from December to February, fairy lights that build up night by night to Christmas and go out by 5 January, and shooting stars all year, more of them on meteor shower nights. Turn it off with *Occasions* in the settings.
 - **A slow camera.** The sky and the far and middle land layers drift. The nearest trees stand still and now and then cross-fade to a new stretch of ground.
 - **One aurora per monitor**, or blank the secondary monitors.
-- **Settings** in a window with a live preview: palette (including custom colours), brightness, star density, horizon, aurora dance and detail, tree shape and light, motion and performance. They are stored in `%APPDATA%\aursavr\config.toml`.
+- **Settings** in a window with a live preview: palette (including custom colours), brightness, star density, horizon, aurora dance and detail, tree shape and light, occasions, motion and performance. They are stored in `%APPDATA%\aursavr\config.toml`.
 
 ## How much it costs
 

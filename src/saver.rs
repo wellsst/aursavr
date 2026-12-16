@@ -20,7 +20,8 @@ use crate::frame::{
 use crate::log::log_line;
 use crate::power::{effective_profile, on_battery, Profile};
 use crate::render::Renderer;
-use crate::scene::scene_params;
+use crate::calendar;
+use crate::scene::{decorate, scene_params};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -434,7 +435,10 @@ impl SaverApp {
         gpu.failures = 0;
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let cfg = Config { realism: self.profile.realism, ..self.cfg };
-        let params = scene_params(&cfg, scene_time(self.clock), screen.seed);
+        let t = scene_time(self.clock);
+        let mut params = scene_params(&cfg, t, screen.seed);
+        // The date is read each frame, so a long run follows midnight.
+        decorate(&mut params, cfg.occasions, calendar::today(), t);
         let mut encoder = shared
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("saver") });
