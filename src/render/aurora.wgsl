@@ -63,9 +63,9 @@ struct Uniforms {
     target_px: f32,      // one target pixel in screen heights
     loop_clock: f32,     // where the flakes' and fireflies' loop is, 0..1
     fireflies: f32,      // how many of the fireflies are out, 0..1
-    fireflies_pad0: f32,
-    fireflies_pad1: f32,
-    fireflies_pad2: f32,
+    halloween: f32,      // how far into Halloween it is, 0..1
+    halloween_pad0: f32,
+    halloween_pad1: f32,
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
@@ -2023,4 +2023,184 @@ fn fs_firefly(in: FireflyOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_firefly_srgb(in: FireflyOut) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(firefly_pixel(in), vec3<f32>(2.2)), 1.0);
+}
+
+// ---- halloween -----------------------------------------------------------
+//
+// Jack-o'-lanterns round the cabin and bats against the sky, drawn over the
+// finished picture at the target's own resolution. They are solid things, so
+// they cover what is behind them (premultiplied), and their light adds to it.
+
+const PUMPKINS: i32 = 7;   // (mod.rs must agree)
+
+struct PumpkinOut {
+    @builtin(position) pos: vec4<f32>,
+    // Where the pixel is from its middle, in its radius, y up.
+    @location(0) at: vec2<f32>,
+    // One target pixel in its radius, how brightly its candle burns, and how
+    // much of it is there.
+    @location(1) @interpolate(flat) look: vec3<f32>,
+};
+
+@vertex
+fn vs_pumpkin(@builtin(vertex_index) i: u32) -> PumpkinOut {
+    let quad = i32(i / 6u);
+    let n = quad % PUMPKINS;
+    // The cabin's stretch of ground and, while the foreground fades, the one
+    // it is going to: a set for each, so that none of them slides.
+    let going = quad >= PUMPKINS;
+    let offset = select(u.near_from, u.near_to, going);
+    let weight = select(1.0 - u.near_fade, u.near_fade, going);
+    // Screen heights from the cabin's middle, by the door first: clear of the
+    // window and of each other.
+    var spots = array<f32, 7>(0.009, -0.027, 0.024, -0.044, 0.041, -0.07, 0.079);
+    // And how far in front of the ground line each stands: the nearer ones
+    // lower and a little bigger, so that they do not sit in a row.
+    var nearer = array<f32, 7>(0.002, 0.006, 0.0, 0.004, 0.008, 0.001, 0.005);
+    let across = cabin_x(offset) + spots[n];
+    // (Never under a pixel and a half, for the settings preview.)
+    let size = 0.0048 + 0.0012 * hash2(vec2<i32>(n, 0), 6131u) + 0.18 * nearer[n];
+    let r = max(size, 1.5 * u.target_px);
+    // (All of it on the screen, however low the ground.)
+    let y = max(near_ground(across + offset) + 0.45 * r - nearer[n], r);
+    let centre = vec2<f32>(across, y);
+    // The candle flickers, a whole number of times in the loop.
+    let rounds = floor(500.0 + 300.0 * hash2(vec2<i32>(n, 1), 6131u));
+    let start = hash2(vec2<i32>(n, 2), 6131u);
+    let flame = 0.86
+        + 0.09 * sin(6.2831853 * fract(start + fract(u.loop_clock * rounds)))
+        + 0.05 * sin(6.2831853 * fract(start + fract(u.loop_clock * (2.0 * rounds + 137.0))));
+    let solid = select(0.0, weight, u.halloween * 7.0 > f32(n) + 0.001);
+
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+    var out: PumpkinOut;
+    out.at = corner * select(0.0, 3.0, solid > 0.0);
+    out.look = vec3<f32>(u.target_px / r, flame, solid);
+    let p = centre + out.at * r;
+    let aspect = u.res.x / u.res.y;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// The pumpkin, premultiplied: its colour and how much it covers, then the
+// light round it, which covers nothing.
+fn pumpkin_pixel(in: PumpkinOut, srgb: bool) -> vec4<f32> {
+    let px = in.look.x;
+    let q = in.at;
+    // A squat body with a stalk.
+    let body = 1.0 - smoothstep(-px, px, length(q / vec2<f32>(1.15, 0.92)) - 1.0);
+    let stalk = max(abs(q.x - 0.05) - 0.13, abs(q.y - 1.02) - 0.26);
+    let stem = (1.0 - smoothstep(-px, px, stalk)) * (1.0 - body);
+    // Ribbed, and warmer in the middle where the candle stands.
+    let rib = 0.82 + 0.18 * cos(q.x * 5.5);
+    var c = vec3<f32>(0.66, 0.27, 0.03)
+        * (rib * (0.75 + 0.25 * in.look.y) * (1.0 + 0.3 * exp(-dot(q, q))));
+    // Two triangle eyes and a jagged grin, where there are pixels enough for
+    // them; a smaller pumpkin only glows.
+    let eye = vec2<f32>(abs(q.x) - 0.42, q.y - 0.2);
+    let eyes = max(-eye.y - 0.14, 1.5 * abs(eye.x) + eye.y - 0.22);
+    let lip = abs(q.y + 0.4 - 0.34 * q.x * q.x) - (0.13 + 0.07 * cos(q.x * 14.0));
+    let face = 1.0 - smoothstep(-px, px, min(eyes, max(lip, abs(q.x) - 0.68)));
+    let light = vec3<f32>(1.0, 0.82, 0.32) * in.look.y;
+    let detail = 1.0 - smoothstep(0.22, 0.4, px);
+    c = mix(mix(c, light, 0.35), mix(c, light, face), detail);
+    c = mix(c, vec3<f32>(0.12, 0.13, 0.05), stem);
+
+    var spill = vec3<f32>(0.11, 0.05, 0.008) * (in.look.y * exp(-dot(q, q) / 1.3));
+    if (srgb) {
+        c = pow(c, vec3<f32>(2.2));
+        spill = pow(spill, vec3<f32>(2.2));
+    }
+    let cover = max(body, stem);
+    return vec4<f32>(c * cover + spill * (1.0 - cover), cover) * in.look.z;
+}
+
+@fragment
+fn fs_pumpkin(in: PumpkinOut) -> @location(0) vec4<f32> {
+    return pumpkin_pixel(in, false);
+}
+
+@fragment
+fn fs_pumpkin_srgb(in: PumpkinOut) -> @location(0) vec4<f32> {
+    return pumpkin_pixel(in, true);
+}
+
+struct BatOut {
+    @builtin(position) pos: vec4<f32>,
+    // Where the pixel is from its middle, in half wingspans, y up.
+    @location(0) at: vec2<f32>,
+    // One target pixel in half wingspans, where its wings are (-1..1), and
+    // how much of it is there.
+    @location(1) @interpolate(flat) look: vec3<f32>,
+};
+
+fn bat_hash(n: i32, salt: i32) -> f32 {
+    return hash2(vec2<i32>(n, salt), 6151u);
+}
+
+// A sine that goes round `rounds` times in the loop, from the bat's own start.
+fn bat_wave(n: i32, salt: i32, rounds: f32) -> f32 {
+    return sin(6.2831853 * fract(bat_hash(n, salt) + fract(u.loop_clock * rounds)));
+}
+
+@vertex
+fn vs_bat(@builtin(vertex_index) i: u32) -> BatOut {
+    let n = i32(i / 6u);
+    let aspect = u.res.x / u.res.y;
+    // It crosses the sky in seven tenths of its round and is away the rest.
+    let rounds = floor(24.0 + 14.0 * bat_hash(n, 0));
+    let across = fract(bat_hash(n, 1) + fract(u.loop_clock * rounds)) / 0.7;
+    let way = select(-1.0, 1.0, bat_hash(n, 2) < 0.5);
+    // Fluttering as it goes.
+    let slow = floor(250.0 + 100.0 * bat_hash(n, 3));
+    let quick = floor(600.0 + 200.0 * bat_hash(n, 4));
+    let centre = vec2<f32>(
+        way * (across - 0.5) * (aspect + 0.1) + 0.012 * bat_wave(n, 5, quick),
+        0.46 + 0.28 * bat_hash(n, 6) + 0.035 * bat_wave(n, 7, slow)
+            + 0.012 * bat_wave(n, 8, quick));
+    let span = max(0.009 + 0.004 * bat_hash(n, 9), 2.5 * u.target_px);
+    let beat = bat_wave(n, 10, floor(2200.0 + 600.0 * bat_hash(n, 11)));
+    // They come one by one as the 31st nears.
+    let due = 0.3 + 0.1 * f32(n);
+    let solid = smoothstep(due, due + 0.2, u.halloween) * select(0.0, 1.0, across < 1.0);
+
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+    var out: BatOut;
+    out.at = corner * vec2<f32>(1.15, 0.9) * select(0.0, 1.0, solid > 0.0);
+    out.look = vec3<f32>(u.target_px / span, beat, solid);
+    let p = centre + out.at * span;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// A dark body with ears, and scalloped wings that lift and fall.
+fn bat_pixel(in: BatOut, srgb: bool) -> vec4<f32> {
+    let px = in.look.x;
+    let x = abs(in.at.x);
+    let y = in.at.y - 0.45 * in.look.y * x;
+    let taper = max(1.0 - x, 0.0);
+    let top = 0.04 + 0.24 * taper;
+    let bottom = -(0.08 + 0.22 * taper) * (0.55 + 0.45 * abs(cos(x * 7.85)));
+    let wing = smoothstep(-px, px, top - y) * smoothstep(-px, px, y - bottom)
+        * smoothstep(-px, px, 1.0 - x);
+    let body = 1.0 - smoothstep(-px, px, (length(in.at / vec2<f32>(0.17, 0.3)) - 1.0) * 0.17);
+    let ear = 1.0 - smoothstep(-px, px, length(vec2<f32>(x - 0.09, in.at.y - 0.3)) - 0.07);
+    var c = vec3<f32>(0.02, 0.03, 0.05);
+    if (srgb) {
+        c = pow(c, vec3<f32>(2.2));
+    }
+    let cover = max(wing, max(body, ear)) * 0.92 * in.look.z;
+    return vec4<f32>(c * cover, cover);
+}
+
+@fragment
+fn fs_bat(in: BatOut) -> @location(0) vec4<f32> {
+    return bat_pixel(in, false);
+}
+
+@fragment
+fn fs_bat_srgb(in: BatOut) -> @location(0) vec4<f32> {
+    return bat_pixel(in, true);
 }

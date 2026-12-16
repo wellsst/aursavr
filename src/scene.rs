@@ -167,6 +167,8 @@ pub struct SceneParams {
     pub snow: f32,
     /// How many of the fireflies are out, 0..1.
     pub fireflies: f32,
+    /// How far into Halloween it is, 0..1.
+    pub halloween: f32,
     /// How heavily it is snowing, 0..1.
     pub snowfall: f32,
     /// Where the flakes' and fireflies' loop is, 0..1.
@@ -255,6 +257,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         bursts: [None; LANES],
         snow: 0.0,
         fireflies: 0.0,
+        halloween: 0.0,
         snowfall: 0.0,
         loop_clock: 0.0,
     }
@@ -273,10 +276,11 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.bursts = fireworks(t, today.fireworks_per_minute, today.burst_radius, p.seed);
     p.snow = today.snow;
     p.fireflies = today.fireflies;
+    p.halloween = today.halloween;
     if today.snow > 0.0 {
         p.snowfall = snowfall(t);
     }
-    if today.snow > 0.0 || today.fireflies > 0.0 {
+    if today.snow > 0.0 || today.fireflies > 0.0 || today.halloween > 0.0 {
         p.loop_clock = loop_clock(t);
     }
 }
@@ -361,6 +365,19 @@ mod tests {
         assert_eq!(at(7, 10, Occasions::Auto, 150.0), (1.0, 0.25));
         assert_eq!(at(7, 10, Occasions::Off, 150.0), (0.0, 0.0));
         assert_eq!(at(3, 15, Occasions::Auto, 150.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn decorate_dresses_the_cabin_for_halloween() {
+        let at = |month, day, occasions| {
+            let mut p = scene_params(&cfg(), 0.0, 1);
+            p.realism = Realism::Realistic;
+            decorate(&mut p, occasions, Some(Date { month, day }), 150.0);
+            (p.halloween, p.window > 0.0, p.loop_clock)
+        };
+        assert_eq!(at(10, 31, Occasions::Auto), (1.0, true, 0.25));
+        assert_eq!(at(10, 31, Occasions::Off), (0.0, false, 0.0));
+        assert_eq!(at(10, 1, Occasions::Auto), (0.0, false, 0.0));
     }
 
     #[test]

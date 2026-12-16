@@ -25,6 +25,8 @@ pub struct Occasion {
     pub snow: f32,
     /// How many of the summer's fireflies are out, 0 to 1.
     pub fireflies: f32,
+    /// How far into Halloween it is, 0 to 1: pumpkins and then bats.
+    pub halloween: f32,
 }
 
 impl Occasion {
@@ -37,6 +39,7 @@ impl Occasion {
         burst_radius: 0.0,
         snow: 0.0,
         fireflies: 0.0,
+        halloween: 0.0,
     };
 }
 
@@ -111,6 +114,16 @@ fn fireflies(date: Date) -> f32 {
     }
 }
 
+/// Halloween: the first pumpkin on 17 October, all of them on the 31st, the
+/// last on 6 November.
+fn halloween(date: Date) -> f32 {
+    match (date.month, date.day) {
+        (10, d @ 17..=31) => f32::from(d - 16) / 15.0,
+        (11, d @ 1..=6) => 1.0 - f32::from(d) / 7.0,
+        _ => 0.0,
+    }
+}
+
 /// The occasion on `date`.
 pub fn occasion(date: Date) -> Occasion {
     let (fireworks_per_minute, burst_radius) = fireworks(date);
@@ -122,6 +135,7 @@ pub fn occasion(date: Date) -> Occasion {
         burst_radius,
         snow: snow(date),
         fireflies: fireflies(date),
+        halloween: halloween(date),
     }
 }
 
@@ -132,6 +146,8 @@ fn window(date: Date) -> f32 {
         (12, 1..=12) => 0.5,
         (12, _) | (1, 1..=5) => 1.0,
         (1, _) | (2, _) => 0.7,
+        // (Out for Halloween too, then away until December.)
+        (10, 17..=31) | (11, 1..=6) => 0.7,
         _ => 0.0,
     }
 }
@@ -329,6 +345,34 @@ mod tests {
             assert!(out(8, day) < out(8, day - 1), "8-{day}");
         }
         assert!(out(8, 1) > 0.9 && out(8, 31) > 0.0 && out(8, 31) < 0.1);
+    }
+
+    #[test]
+    fn halloween_builds_to_the_31st_and_is_gone_on_7_november() {
+        let spooky = |m, d| on(m, d).halloween;
+        for (m, d) in [(10, 1), (10, 16), (11, 7), (11, 30), (12, 25), (6, 15)] {
+            assert_eq!(spooky(m, d), 0.0, "{m}-{d}");
+        }
+        assert!(close(spooky(10, 17), 1.0 / 15.0), "{}", spooky(10, 17));
+        assert_eq!(spooky(10, 31), 1.0);
+        for day in 18..=31 {
+            assert!(spooky(10, day) > spooky(10, day - 1), "10-{day}");
+        }
+        assert!(spooky(11, 1) < 1.0);
+        for day in 2..=6 {
+            assert!(spooky(11, day) < spooky(11, day - 1), "11-{day}");
+        }
+        assert!(spooky(11, 6) > 0.0);
+    }
+
+    #[test]
+    fn the_cabin_comes_out_for_halloween() {
+        for (m, d) in [(10, 17), (10, 31), (11, 6)] {
+            assert!(on(m, d).window > 0.5, "{m}-{d}");
+        }
+        for (m, d) in [(10, 16), (11, 7), (11, 30)] {
+            assert_eq!(on(m, d).window, 0.0, "{m}-{d}");
+        }
     }
 
     #[test]

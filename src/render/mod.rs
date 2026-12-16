@@ -68,7 +68,8 @@ struct Uniforms {
     target_px: f32,
     loop_clock: f32,
     fireflies: f32,
-    _fireflies_pad: [f32; 3],
+    halloween: f32,
+    _halloween_pad: [f32; 2],
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
@@ -136,7 +137,8 @@ impl Uniforms {
             loop_clock: p.loop_clock,
             // (The snowfield is snow all year: none there.)
             fireflies: if real && p.horizon != Horizon::Flat { p.fireflies } else { 0.0 },
-            _fireflies_pad: [0.0; 3],
+            halloween: if real { p.halloween } else { 0.0 },
+            _halloween_pad: [0.0; 2],
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [
@@ -181,6 +183,9 @@ pub struct Renderer {
     flake_pipeline: wgpu::RenderPipeline,
     /// Draws the fireflies over the land.
     firefly_pipeline: wgpu::RenderPipeline,
+    /// Draw Halloween's pumpkins and bats over the picture.
+    pumpkin_pipeline: wgpu::RenderPipeline,
+    bat_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     offscreen: Option<Offscreen>,
@@ -318,6 +323,8 @@ impl Renderer {
         let burst_entry = if srgb { "fs_burst_srgb" } else { "fs_burst" };
         let flake_entry = if srgb { "fs_flake_srgb" } else { "fs_flake" };
         let firefly_entry = if srgb { "fs_firefly_srgb" } else { "fs_firefly" };
+        let pumpkin_entry = if srgb { "fs_pumpkin_srgb" } else { "fs_pumpkin" };
+        let bat_entry = if srgb { "fs_bat_srgb" } else { "fs_bat" };
         // The upscale draws the sky's part of the picture; a second draw lays
         // the land over its band along the horizon at the target's resolution.
         let blit_pipeline = fullscreen_pipeline(
@@ -394,6 +401,23 @@ impl Renderer {
             Some(screen),
             "firefly pipeline",
         );
+        // Solid things, not light: they cover what is behind them.
+        let [pumpkin_pipeline, bat_pipeline] = [
+            ("vs_pumpkin", pumpkin_entry, "pumpkin pipeline"),
+            ("vs_bat", bat_entry, "bat pipeline"),
+        ]
+        .map(|(vertex, fragment, label)| {
+            fullscreen_pipeline(
+                device,
+                &module,
+                &blit_layout,
+                vertex,
+                fragment,
+                target_format,
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                label,
+            )
+        });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("upscale sampler"),
@@ -419,6 +443,8 @@ impl Renderer {
             burst_pipeline,
             flake_pipeline,
             firefly_pipeline,
+            pumpkin_pipeline,
+            bat_pipeline,
             blit_layout,
             sampler,
             offscreen: None,
@@ -526,6 +552,15 @@ impl Renderer {
                 pass.set_pipeline(&self.flake_pipeline);
                 pass.draw(0..6 * crowd(FLAKES, size), 0..1);
             }
+            if uniforms.halloween > 0.0 {
+                // Pumpkins sit by the cabin, so only when it is out.
+                if uniforms.window > 0.0 {
+                    pass.set_pipeline(&self.pumpkin_pipeline);
+                    pass.draw(0..6 * 2 * PUMPKINS, 0..1);
+                }
+                pass.set_pipeline(&self.bat_pipeline);
+                pass.draw(0..6 * BATS, 0..1);
+            }
             if uniforms.fireflies > 0.0 {
                 pass.set_pipeline(&self.firefly_pipeline);
                 pass.draw(0..6 * crowd(FIREFLIES, size), 0..1);
@@ -617,6 +652,10 @@ impl Renderer {
 /// How many snowflakes, and how many fireflies, a 16:9 screen of 720 rows or
 /// more has.
 const FLAKES: f32 = 220.0;
+/// How many pumpkins and bats Halloween has (aurora.wgsl must agree; each
+/// pumpkin has a second quad for the stretch the foreground is fading to).
+const PUMPKINS: u32 = 7;
+const BATS: u32 = 5;
 const FIREFLIES: f32 = 24.0;
 
 /// How many of `per_screen` small things a screen has: the same crowd for its

@@ -37,6 +37,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         bursts: [None; 3],
         snow: 0.0,
         fireflies: 0.0,
+        halloween: 0.0,
         snowfall: 0.0,
         loop_clock: 0.0,
     }
@@ -1412,4 +1413,141 @@ fn fireflies_hover_over_the_near_ground_and_keep_off_the_lake() {
             assert!(sides[0] == 0 || sides[1] == 0, "out over the water: {sides:?}");
         }
     }
+}
+
+/// The cabin's scene, `spooky` of the way into Halloween.
+fn october(hz: Horizon, spooky: f32) -> SceneParams {
+    SceneParams { window: 0.7, halloween: spooky, ..realistic(hz) }
+}
+
+/// The pixels that differ by more than a little, split into those in the
+/// bottom part of the picture and those above it, as (x, y, before, after).
+type Changed = Vec<(usize, usize, [u8; 4], [u8; 4])>;
+
+fn changes(a: &[u8], b: &[u8], (w, h): (u32, u32)) -> (Changed, Changed) {
+    let (w, h) = (w as usize, h as usize);
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .enumerate()
+        .filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
+        .map(|(i, (a, b))| (i % w, i / w, a.try_into().unwrap(), b.try_into().unwrap()))
+        .partition(|&(_, y, _, _)| y > h * 3 / 4)
+}
+
+fn orange(px: [u8; 4]) -> bool {
+    u32::from(px[0]) > 60 && px[0] > px[1] && px[1] > px[2]
+}
+
+#[test]
+fn pumpkins_glow_round_the_cabin_and_more_of_them_towards_the_31st() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    for hz in Horizon::ALL {
+        let mut lit = |spooky| {
+            let without = scene(&gpu, &mut renderer, &october(hz, 0.0), size);
+            let with = scene(&gpu, &mut renderer, &october(hz, spooky), size);
+            changes(&without, &with, size).0
+        };
+        let all = lit(1.0);
+        assert!(all.len() > 200, "{hz:?}: no pumpkins ({})", all.len());
+        let glowing = all.iter().filter(|c| orange(c.3)).count();
+        assert!(glowing > all.len() / 2, "{hz:?}: {glowing} warm of {}", all.len());
+        // All of them in the yard: within 0.1 screen heights of its middle.
+        let xs = all.iter().map(|c| c.0);
+        let across = xs.clone().max().unwrap() - xs.min().unwrap();
+        assert!(across < size.1 as usize * 22 / 100, "{hz:?}: spread over {across} px");
+        let first = lit(1.0 / 15.0);
+        assert!(
+            !first.is_empty() && first.len() * 3 < all.len(),
+            "{hz:?}: {} then {}",
+            first.len(),
+            all.len()
+        );
+    }
+    // No cabin, no pumpkins.
+    let bare = SceneParams { window: 0.0, ..october(Horizon::Lake, 1.0) };
+    let none = SceneParams { halloween: 0.0, ..bare };
+    let a = scene(&gpu, &mut renderer, &none, size);
+    let b = scene(&gpu, &mut renderer, &bare, size);
+    assert!(changes(&a, &b, size).0.is_empty());
+}
+
+#[test]
+fn pumpkins_flicker_and_keep_still_through_a_foreground_fade() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in [Horizon::Pines, Horizon::Lake] {
+        let base = october(hz, 1.0);
+        let mut shot = |near_from, near_to, near_fade, loop_clock| {
+            let p = SceneParams { near_from, near_to, near_fade, loop_clock, ..base };
+            scene(&gpu, &mut renderer, &p, size)
+        };
+        assert!(shot(0.0, 0.0, 0.0, 0.1) == shot(0.0, 3.5, 0.0, 0.1), "{hz:?}: start");
+        assert!(shot(3.5, 0.0, 0.0, 0.1) == shot(0.0, 3.5, 1.0, 0.1), "{hz:?}: end");
+        let lower = |a: &[u8], b: &[u8]| changes(a, b, size).0.len();
+        let now = shot(0.0, 0.0, 0.0, 0.1);
+        let flickered = lower(&now, &shot(0.0, 0.0, 0.0, 0.1 + 0.25 / 600.0));
+        assert!(flickered > 0, "{hz:?}: the light does not flicker");
+        assert!(shot(0.0, 0.0, 0.0, 0.0) == shot(0.0, 0.0, 0.0, 1.0), "{hz:?}: loop");
+    }
+}
+
+#[test]
+fn bats_are_a_few_dark_shapes_that_cross_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let area = (size.0 * size.1) as usize;
+    let mut seen = |spooky, loop_clock| {
+        let off = SceneParams { loop_clock, ..october(Horizon::Pines, 0.0) };
+        let on = SceneParams { halloween: spooky, ..off };
+        let without = scene(&gpu, &mut renderer, &off, size);
+        let with = scene(&gpu, &mut renderer, &on, size);
+        changes(&without, &with, size).1
+    };
+    let mut all = 0;
+    let mut early = 0;
+    for clock in MOMENTS {
+        let bats = seen(1.0, clock);
+        all += bats.len();
+        early += seen(0.2, clock).len();
+        assert!(bats.len() < area / 500, "a swarm ({})", bats.len());
+        let darker = |c: &(usize, usize, [u8; 4], [u8; 4])| luma(&c.3) <= luma(&c.2);
+        assert!(bats.iter().all(darker), "a bat that shines");
+    }
+    assert!(all > 300, "no bats to see ({all})");
+    assert_eq!(early, 0, "bats before they are due");
+    assert!(seen(1.0, 0.3) != seen(1.0, 0.3 + 1.0 / 600.0), "they do not move");
+    assert!(seen(1.0, 0.0) == seen(1.0, 1.0), "the loop does not close");
+}
+
+#[test]
+fn halloween_shows_on_both_formats_and_a_tiny_screen_but_not_in_efficient() {
+    let Some(gpu) = gpu() else { return };
+    let size = (1280u32, 720u32);
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let mut shot = |spooky| {
+            let p = october(Horizon::Pines, spooky);
+            render_target(&gpu, &mut renderer, &p, format, size, size, 0.5)
+        };
+        let (lower, _) = changes(&shot(0.0), &shot(1.0), size);
+        let glowing = lower.iter().filter(|c| orange(c.3)).count();
+        assert!(glowing > 100, "{format:?}: {glowing}");
+    }
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let tiny = (152u32, 112u32);
+    let a = scene(&gpu, &mut renderer, &october(Horizon::Pines, 0.0), tiny);
+    let b = scene(&gpu, &mut renderer, &october(Horizon::Pines, 1.0), tiny);
+    let glowing = changes(&a, &b, tiny).0.iter().filter(|c| orange(c.3)).count();
+    assert!(glowing > 4, "the pumpkins are lost ({glowing})");
+    let plain = params(6, Horizon::Pines);
+    let spooky = SceneParams { window: 0.7, halloween: 1.0, loop_clock: 0.3, ..plain };
+    assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &spooky));
 }

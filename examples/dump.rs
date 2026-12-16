@@ -197,6 +197,7 @@ fn main() {
             bursts: [None; 3],
             snow: 0.0,
             fireflies: 0.0,
+            halloween: 0.0,
             snowfall: 0.0,
             loop_clock: 0.0,
         };
