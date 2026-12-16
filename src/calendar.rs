@@ -29,24 +29,24 @@ const MONTH_DAYS: [u8; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const YEAR_DAYS: u16 = 366;
 
 /// Shooting stars per minute on an ordinary night.
-const BASE_RATE: f32 = 0.4;
+const BASE_RATE: f32 = 0.2;
 /// ... and at New Year's Eve, built up to from the 27th of December.
-const NEW_YEAR_RATE: f32 = 3.0;
+const NEW_YEAR_RATE: f32 = 1.5;
 /// A shower builds (and dies away) over this many days.
 const SHOWER_REACH: f32 = 4.0;
 
 /// The real meteor showers: peak (month, day) and shooting stars per minute
 /// then. The rate is for the look of it, not an astronomer's count.
 const SHOWERS: [(u8, u8, f32); 9] = [
-    (1, 3, 2.0),   // Quadrantids
-    (4, 22, 1.2),  // Lyrids
-    (5, 6, 1.5),   // eta Aquariids
-    (7, 30, 1.2),  // Delta Aquariids
-    (8, 12, 2.5),  // Perseids
-    (10, 21, 1.5), // Orionids
-    (11, 17, 1.5), // Leonids
-    (12, 14, 2.5), // Geminids
-    (12, 22, 1.2), // Ursids
+    (1, 3, 1.0),    // Quadrantids
+    (4, 22, 0.6),   // Lyrids
+    (5, 6, 0.75),   // eta Aquariids
+    (7, 30, 0.6),   // Delta Aquariids
+    (8, 12, 1.25),  // Perseids
+    (10, 21, 0.75), // Orionids
+    (11, 17, 0.75), // Leonids
+    (12, 14, 1.25), // Geminids
+    (12, 22, 0.6),  // Ursids
 ];
 
 /// The occasion on `date`.
@@ -183,23 +183,23 @@ mod tests {
     fn showers_build_and_wrap_the_year() {
         // Perseids: a quarter of the way up with three days to go.
         let rate = |m, d| on(m, d).meteors_per_minute;
-        assert!(close(rate(8, 8), 0.4));
-        assert!(close(rate(8, 9), 0.4 + 2.1 * 0.25));
-        assert!(close(rate(8, 11), 0.4 + 2.1 * 0.75));
-        assert!(close(rate(8, 12), 2.5));
-        assert!(close(rate(8, 16), 0.4));
+        assert!(close(rate(8, 8), 0.2));
+        assert!(close(rate(8, 9), 0.2 + 1.05 * 0.25));
+        assert!(close(rate(8, 11), 0.2 + 1.05 * 0.75));
+        assert!(close(rate(8, 12), 1.25));
+        assert!(close(rate(8, 16), 0.2));
         // Quadrantids (3 January) are already building on New Year's Eve, but
         // New Year's Eve itself is busier.
-        assert!(close(rate(12, 31), 3.0));
+        assert!(close(rate(12, 31), 1.5));
         assert!(rate(12, 27) < rate(12, 29) && rate(12, 29) < rate(12, 31));
-        assert!(close(rate(1, 1), 0.4 + 1.6 * 0.5), "{}", rate(1, 1));
-        assert!(close(rate(1, 3), 2.0));
+        assert!(close(rate(1, 1), 0.2 + 0.8 * 0.5), "{}", rate(1, 1));
+        assert!(close(rate(1, 3), 1.0));
     }
 
     #[test]
     fn quiet_days_have_the_base_rate() {
         for (m, d) in [(3, 15), (6, 20), (9, 10)] {
-            assert!(close(on(m, d).meteors_per_minute, 0.4), "{m}-{d}");
+            assert!(close(on(m, d).meteors_per_minute, 0.2), "{m}-{d}");
         }
     }
 
