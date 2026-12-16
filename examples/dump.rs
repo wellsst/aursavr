@@ -23,6 +23,8 @@
 //! - `AURSAVR_CAMSPEED=<speed>` instead moves the camera, the pan and the near
 //!   land's stretch as the saver does at that camera speed, from each frame's
 //!   time.
+//! - `AURSAVR_DATE=MM-DD` dresses the Realistic look for that day, and
+//!   `AURSAVR_METEOR=1` puts a shooting star in the sky.
 //! - `AURSAVR_DETAIL=light|standard|rich` picks the Realistic detail level.
 //! - `AURSAVR_TREES=simple|natural` picks the Realistic tree shape (default
 //!   natural), `AURSAVR_TREELIGHT=off|soft|rich` how the aurora lights the land
@@ -131,6 +133,17 @@ fn main() {
         _ => Detail::Standard,
     };
 
+    let date = std::env::var("AURSAVR_DATE").ok().and_then(|v| aursavr::calendar::parse_date(&v));
+    let forced_meteor = (std::env::var("AURSAVR_METEOR").as_deref() == Ok("1")).then_some(
+        aursavr::meteor::Meteor {
+            start: [-0.2, 0.82],
+            dir: [0.8, -0.6],
+            travel: 0.25,
+            tail: 0.16,
+            glow: 1.0,
+        },
+    );
+
     let mut shoot = |horizon: Horizon, seed: u32, time: f32| -> Vec<u8> {
         let (camera, pan, near) = match cam_speed {
             Some(s) => {
@@ -143,7 +156,7 @@ fn main() {
             }
             None => (camera, pan, near),
         };
-        let params = SceneParams {
+        let mut params = SceneParams {
             realism,
             dance,
             detail,
@@ -165,6 +178,10 @@ fn main() {
             lights: 0.0,
             meteor: None,
         };
+        aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
+        if forced_meteor.is_some() {
+            params.meteor = forced_meteor;
+        }
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("dump") });
         renderer.render(&mut encoder, &view, (w, h), scale, &params);
