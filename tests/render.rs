@@ -1385,3 +1385,31 @@ fn fireflies_are_warm_in_both_target_formats() {
         assert!(green >= red && red > blue * 3 / 2, "{format:?}: {red} {green} {blue}");
     }
 }
+
+#[test]
+fn fireflies_hover_over_the_near_ground_and_keep_off_the_lake() {
+    let Some(gpu) = gpu() else { return };
+    let size = (1280u32, 720u32);
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    for hz in [Horizon::Pines, Horizon::Mountains, Horizon::Forest, Horizon::Lake] {
+        let mut sides = [0usize; 2];
+        for clock in MOMENTS {
+            let base = SceneParams { loop_clock: clock, ..realistic(hz) };
+            let without = scene(&gpu, &mut renderer, &base, size);
+            // The near land and its trees are the darkest things there are.
+            let darkest = without.chunks_exact(4).map(luma).min().unwrap();
+            for i in fireflies(&gpu, &mut renderer, hz, size, 1.0, clock) {
+                let (x, y) = (i % w, i / w);
+                sides[usize::from(x >= w / 2)] += 1;
+                let below = (y..h.min(y + h * 8 / 100))
+                    .any(|y| luma(&without[(y * w + x) * 4..][..4]) <= darkest + 8);
+                assert!(below, "{hz:?}: one high over the ground at {x},{y}");
+            }
+        }
+        if hz == Horizon::Lake {
+            assert!(sides[0] == 0 || sides[1] == 0, "out over the water: {sides:?}");
+        }
+    }
+}

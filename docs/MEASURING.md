@@ -41,7 +41,7 @@ Get-Content err.txt                               # screens, backend, fps, frame
 
 `cargo run --release --example bench -- [seconds] [fps] [scale] [WxH ...]` renders into offscreen targets (default 3440x1440 and 1920x1080, budgeted as the saver does) at an exact frame rate, with no window and no present. Sample its process with the same counters. Its frame rate is exact and nothing outside the process can throttle it, so it is the stable way to compare shader or renderer changes. It leaves out the present cost, so it reads lower than the real saver. It follows the config defaults, so it benches the Realistic look: set `AURSAVR_REALISM=0` to bench Efficient, and `AURSAVR_DANCE=0|1|2` (Calm, Rolling, Substorm) to pick the Realistic motion style. The bench ignores the calendar unless `AURSAVR_DATE=MM-DD` names a day; the real saver follows today's date unless that variable names another, so set `$env:AURSAVR_DATE = '12-25'` to measure the fullest scene.
 
-For a cost too small for the counters to show (the paced bench has read 7% to 20% GPU for the same build as the clock changed), give the bench an fps it cannot reach (`bench -- 20 1000`) and compare the "ms per frame" it prints, alternating the two builds over about six runs each.
+For a cost too small for the counters to show (single runs of the paced bench have read anywhere from 7% to 20% GPU for the same build), give the bench an fps it cannot reach (`bench -- 20 1000`) and compare the "ms per frame" it prints, alternating the two builds over about six runs each.
 
 ## Caveats
 

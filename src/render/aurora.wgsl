@@ -1941,7 +1941,7 @@ fn fs_flake_srgb(in: FlakeOut) -> @location(0) vec4<f32> {
 // ---- fireflies -----------------------------------------------------------
 //
 // Summer's: one small quad each, drawn over the finished picture at the
-// target's own resolution. Each wanders about a home low over the near ground
+// target's own resolution. Each wanders about a home just over the near ground
 // and blinks, a whole number of times in one loop of u.loop_clock.
 
 struct FireflyOut {
@@ -1975,7 +1975,18 @@ fn vs_firefly(@builtin(vertex_index) i: u32) -> FireflyOut {
             + 0.007 * sin(turn * firefly_cycle(n, 3, 2.0 * b + 1.0)),
         0.011 * sin(turn * firefly_cycle(n, 4, b))
             + 0.004 * sin(turn * firefly_cycle(n, 5, 3.0 * a)));
-    let home = vec2<f32>((firefly_hash(n, 6) - 0.5) * aspect, 0.02 + 0.09 * firefly_hash(n, 7));
+    var across = (firefly_hash(n, 6) - 0.5) * aspect;
+    if (u.horizon == 4u) {
+        // On the lake they keep to the near bank, off the water.
+        across = land_side() * mix(0.2, 0.5 * aspect, firefly_hash(n, 6));
+    }
+    // Its home is a little above the near ground there, and moves with the
+    // ground as the foreground fades to another stretch.
+    var ground = near_ground(across + u.near_from);
+    if (u.near_fade > 0.0) {
+        ground = mix(ground, near_ground(across + u.near_to), u.near_fade);
+    }
+    let home = vec2<f32>(across, ground + 0.008 + 0.038 * firefly_hash(n, 7));
 
     // It glows for the first three tenths of each blink and is dark after.
     let blinks = floor(60.0 + 50.0 * firefly_hash(n, 8));
