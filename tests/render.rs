@@ -728,3 +728,53 @@ fn a_fade_starts_and_ends_without_a_step_in_the_rim_light() {
         assert_eq!(end, 0, "{hz:?}: the picture steps as a fade ends");
     }
 }
+
+// ---- occasions ---------------------------------------------------------
+
+/// A Realistic scene with no stars, at `size` pixels, full resolution.
+fn scene(gpu: &Gpu, renderer: &mut Renderer, p: &SceneParams, size: (u32, u32)) -> Vec<u8> {
+    render_target(gpu, renderer, p, wgpu::TextureFormat::Rgba8Unorm, size, size, 1.0)
+}
+
+fn realistic(hz: Horizon) -> SceneParams {
+    let realism = aursavr::scene::Realism::Realistic;
+    SceneParams { realism, star_density: 0.0, ..params(6, hz) }
+}
+
+fn a_meteor() -> aursavr::meteor::Meteor {
+    aursavr::meteor::Meteor {
+        start: [0.0, 0.8],
+        dir: [0.8, -0.6],
+        travel: 0.25,
+        tail: 0.15,
+        glow: 1.0,
+    }
+}
+
+#[test]
+fn a_meteor_brightens_only_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { meteor: Some(a_meteor()), ..base }, size);
+    let lit = changed_pixels(&without, &with);
+    assert!(lit > 60, "the meteor hardly shows ({lit} pixels)");
+    assert!(
+        without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) + 3 >= luma(a)),
+        "a meteor darkened something"
+    );
+    assert!(land_rows(&without, size) == land_rows(&with, size), "the meteor reaches the land");
+}
+
+#[test]
+fn efficient_ignores_the_meteor() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let base = params(6, Horizon::Pines);
+    let flown = SceneParams { meteor: Some(a_meteor()), ..base };
+    assert!(render(&gpu, &mut renderer, &base) == render(&gpu, &mut renderer, &flown));
+}

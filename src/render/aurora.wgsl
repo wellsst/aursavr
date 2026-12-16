@@ -47,6 +47,12 @@ struct Uniforms {
     near_from: f32,      // the near land's stretch of ground (see land_x)
     near_to: f32,        // the stretch it is fading to
     near_fade: f32,      // 0 holding on near_from .. 1 arrived at near_to
+    window: f32,         // the cabin and its window: 0 none .. 1
+    lights: f32,         // the share of the fairy lights that are lit
+    meteor_glow: f32,    // the shooting star's brightness; 0 when there is none
+    meteor_travel: f32,  // how far its head has gone, in screen heights
+    meteor_tail: f32,    // the length of its trail
+    meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
 
@@ -178,6 +184,23 @@ fn stars(p: vec2<f32>) -> f32 {
     let mag = pow(hash2(cell, 5051u), 4.0);
     let tw = 0.75 + 0.25 * sin(u.time * (1.0 + 2.5 * h) + h * 40.0);
     return exp(-dot(offs, offs) / (size * size)) * (0.04 + 0.6 * mag) * tw;
+}
+
+// The shooting star in flight: a bright head, its trail fading behind it.
+// (Realistic only; `p` is the screen position, so it ignores the camera.)
+fn meteor_light(p: vec2<f32>) -> vec3<f32> {
+    if (u.meteor_glow <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let start = vec2<f32>(u.meteor_place.x * u.res.x / u.res.y, u.meteor_place.y);
+    let dir = u.meteor_place.zw;
+    let head = start + dir * u.meteor_travel;
+    let back = clamp(dot(head - p, dir), 0.0, u.meteor_tail);
+    let off = length(p - (head - dir * back));
+    let width = max(0.0016, 0.9 / u.res.y);
+    let fade = 1.0 - back / max(u.meteor_tail, 0.0001);
+    let shine = u.meteor_glow * fade * fade * exp(-off * off / (width * width));
+    return vec3<f32>(0.85, 0.92, 1.0) * (1.2 * shine);
 }
 
 // ---- land ----------------------------------------------------------------
@@ -1120,6 +1143,7 @@ fn realistic(in: VsOut, p: vec2<f32>, col0: vec4<f32>, col1: vec4<f32>) -> vec4<
     }
     let sky = sky_pos(p);
     c += vec3<f32>(0.85, 0.9, 1.0) * stars(sky) * smoothstep(0.05, 0.3, p.y) * (1.0 - clamp(lum * 1.5, 0.0, 0.8));
+    c += meteor_light(p);
 
     return finish(c, in.pos.xy);
 }

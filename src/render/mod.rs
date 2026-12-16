@@ -32,7 +32,7 @@ const COLUMN_ROWS: u32 = 6;
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (448 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (480 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -55,13 +55,22 @@ struct Uniforms {
     near_from: f32,
     near_to: f32,
     near_fade: f32,
-    _pad: f32,
+    window: f32,
+    lights: f32,
+    meteor_glow: f32,
+    meteor_travel: f32,
+    meteor_tail: f32,
+    /// The meteor's start (x, y) and heading (x, y).
+    meteor_place: [f32; 4],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
 }
 
 impl Uniforms {
     fn new(p: &SceneParams, res: (u32, u32)) -> Self {
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+        // Occasions are a Realistic thing: Efficient gets none of them.
+        let real = p.realism == Realism::Realistic;
+        let meteor = p.meteor.filter(|_| real);
         Uniforms {
             palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
             res: [res.0 as f32, res.1 as f32],
@@ -105,7 +114,12 @@ impl Uniforms {
             near_from: p.near_from,
             near_to: p.near_to,
             near_fade: p.near_fade,
-            _pad: 0.0,
+            window: if real { p.window } else { 0.0 },
+            lights: if real { p.lights } else { 0.0 },
+            meteor_glow: meteor.map_or(0.0, |m| m.glow),
+            meteor_travel: meteor.map_or(0.0, |m| m.travel),
+            meteor_tail: meteor.map_or(0.0, |m| m.tail),
+            meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             // Efficient draws no islands: leave them all away.
             islands: match p.realism {
                 Realism::Efficient => [[[0.0; 4]; 4]; islands::MAX_ISLANDS],
@@ -550,9 +564,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_448_bytes() {
+    fn uniform_block_is_480_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 448);
+        assert_eq!(size, 480);
         assert_eq!(size % 16, 0);
     }
 }
