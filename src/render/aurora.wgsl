@@ -214,8 +214,9 @@ fn meteor_light(p: vec2<f32>) -> vec3<f32> {
 // Conifers standing on `ground`: spires, each with its own height, width,
 // lean and drooping tiers. Most cells of width `w` are empty: `lone` is the
 // chance of a tree out in the open, and now and then a few gather in a stand.
-// `slim` scales every tree's width.
-fn tree_line(x: f32, w: f32, ground: f32, hmin: f32, hrange: f32, lone: f32, slim: f32, salt: u32) -> f32 {
+// `slim` scales every tree's width. No tree stands within `clear.y` of
+// `clear.x` (the cabin's clearing; `vec2(0.0)` clears nothing).
+fn tree_line(x: f32, w: f32, ground: f32, hmin: f32, hrange: f32, lone: f32, slim: f32, salt: u32, clear: vec2<f32>) -> f32 {
     let col = floor(x / w);
     var top = ground;
     // Only the Realistic look, and only if asked, draws natural trees.
@@ -230,6 +231,9 @@ fn tree_line(x: f32, w: f32, ground: f32, hmin: f32, hrange: f32, lone: f32, sli
         let hr = hash2(ci, salt + 1u);
         let th = hmin + hrange * hr * hr;
         let cx = (c + 0.5 + 0.9 * (hash2(ci, salt + 2u) - 0.5)) * w;
+        if (abs(cx - clear.x) < clear.y) {
+            continue;
+        }
         let lean = 0.7 + 0.6 * hash2(ci, salt + 5u);
         // Natural trees come in kinds: narrow spruce, fir, broad, and now and
         // then a thin bare snag.
@@ -290,8 +294,32 @@ fn sideways(x: f32) -> f32 {
     return land_side() * sin(1.75 * x);
 }
 
+// How much the lake's near bank rises at x.
+fn lake_rise(x: f32) -> f32 {
+    return smoothstep(0.3, 1.2, sideways(x) + 0.4 * fbm(vec2<f32>(x * 1.1, 2.5), 2, 7531u));
+}
+
+// The near layer's ground at x, without its trees.
+fn near_ground(x: f32) -> f32 {
+    if (u.horizon == 4u) {
+        return 0.008 + 0.014 * fbm(vec2<f32>(x * 2.7, 1.5), 2, 7533u) + 0.075 * lake_rise(x);
+    }
+    if (u.horizon == 3u) {
+        return 0.015 + 0.035 * fbm(vec2<f32>(x * 1.9, 1.5), 2, 7631u);
+    }
+    if (u.horizon == 2u) {
+        return 0.035 + 0.006 * sin(x * 1.3 + 0.7) + 0.035 * fbm(vec2<f32>(x * 1.3, 3.5), 2, 7431u);
+    }
+    if (u.horizon == 1u) {
+        return 0.025 + 0.04 * fbm(vec2<f32>(x * 0.8, 1.5), 2, 7003u);
+    }
+    let n = fbm(vec2<f32>(x * 2.3 + 2.0, 1.5), 2, 7003u);
+    return 0.02 + 0.14 * n * n;
+}
+
 // Height of land layer `layer` (0 far, 1 middle, 2 near) at horizontal
-// position x; 0 where the horizon style has no such layer.
+// position x; 0 where the horizon style has no such layer. `clear` is the
+// near layer's clearing (see tree_line).
 // SAFETY NET: horizon_top() (below) must stay above the highest value this
 // can return, or the top of the land is cut off. With hash2, vnoise and fbm
 // all in [0, 1), and tree_line adding at most hmin + hrange + 0.003, the
@@ -305,8 +333,10 @@ fn sideways(x: f32) -> f32 {
 //              near 0.05 + trees 0.283 = 0.333 (needs FOREST_TOP);
 //   lake:      far 0.27, middle 0.194 + trees 0.025 = 0.219,
 //              near 0.097 + trees 0.103 = 0.20.
+// The cabin yard (see near_land) adds at most 0.085 to the near ground, so at
+// most 0.245, on the hills.
 // Raise HORIZON_TOP or FOREST_TOP if you raise any of these.
-fn land_height(x: f32, layer: i32) -> f32 {
+fn land_height(x: f32, layer: i32, clear: vec2<f32>) -> f32 {
     if (u.horizon == 4u) {
         // Lake shore: hills beyond the far shore, the far shore's low
         // wooded bank, and the near bank rising to one side.
@@ -315,11 +345,9 @@ fn land_height(x: f32, layer: i32) -> f32 {
         }
         if (layer == 1) {
             let bank = 0.176 + 0.018 * fbm(vec2<f32>(x * 1.3 + 5.0, 4.5), 2, 7511u);
-            return tree_line(x + 7.0, 0.006, bank, 0.006, 0.016, 0.7, 1.0, 7521u);
+            return tree_line(x + 7.0, 0.006, bank, 0.006, 0.016, 0.7, 1.0, 7521u, vec2<f32>(0.0));
         }
-        let rise = smoothstep(0.3, 1.2, sideways(x) + 0.4 * fbm(vec2<f32>(x * 1.1, 2.5), 2, 7531u));
-        let bank = 0.008 + 0.014 * fbm(vec2<f32>(x * 2.7, 1.5), 2, 7533u) + 0.075 * rise;
-        return tree_line(x, 0.02, bank, 0.03, 0.07, 0.02 + 0.33 * rise, 1.0, 7541u);
+        return tree_line(x, 0.02, near_ground(x), 0.03, 0.07, 0.02 + 0.33 * lake_rise(x), 1.0, 7541u, clear);
     }
     if (u.horizon == 3u) {
         // Forest edge: low hills, a distant unbroken treeline, and tall
@@ -329,11 +357,10 @@ fn land_height(x: f32, layer: i32) -> f32 {
         }
         if (layer == 1) {
             let ridge = 0.055 + 0.055 * fbm(vec2<f32>(x * 1.4 + 9.0, 4.5), 2, 7611u);
-            return tree_line(x + 5.0, 0.007, ridge, 0.01, 0.02, 0.8, 1.0, 7621u);
+            return tree_line(x + 5.0, 0.007, ridge, 0.01, 0.02, 0.8, 1.0, 7621u, vec2<f32>(0.0));
         }
-        let ground = 0.015 + 0.035 * fbm(vec2<f32>(x * 1.9, 1.5), 2, 7631u);
         let dense = smoothstep(-0.15, 0.75, sideways(x) + 0.6 * (vnoise(vec2<f32>(x * 1.3, 8.5), 7633u) - 0.5));
-        return tree_line(x, 0.04, ground, 0.04 + 0.1 * dense, 0.05 + 0.09 * dense, mix(0.07, 0.92, dense), 0.55, 7641u);
+        return tree_line(x, 0.04, near_ground(x), 0.04 + 0.1 * dense, 0.05 + 0.09 * dense, mix(0.07, 0.92, dense), 0.55, 7641u, clear);
     }
     if (u.horizon == 2u) {
         // Snowfield: pale fells, a dark band of scattered trees at the far
@@ -344,9 +371,9 @@ fn land_height(x: f32, layer: i32) -> f32 {
         if (layer == 1) {
             let edge = 0.07 + 0.006 * sin(x * 2.1) + 0.004 * sin(x * 5.3 + 1.0)
                 + 0.012 * fbm(vec2<f32>(x * 1.5, 6.5), 2, 7401u);
-            return tree_line(x + 3.0, 0.011, edge, 0.012, 0.028, 0.3, 1.0, 7421u);
+            return tree_line(x + 3.0, 0.011, edge, 0.012, 0.028, 0.3, 1.0, 7421u, vec2<f32>(0.0));
         }
-        return 0.035 + 0.006 * sin(x * 1.3 + 0.7) + 0.035 * fbm(vec2<f32>(x * 1.3, 3.5), 2, 7431u);
+        return near_ground(x);
     }
     if (u.horizon == 1u) {
         // Mountains: two ranges of peaks, the far one in haze, and low
@@ -361,8 +388,7 @@ fn land_height(x: f32, layer: i32) -> f32 {
             let ridge = 1.0 - abs(n * 2.0 - 1.0);
             return 0.06 + 0.22 * ridge * ridge;
         }
-        let hill = 0.025 + 0.04 * fbm(vec2<f32>(x * 0.8, 1.5), 2, 7003u);
-        return tree_line(x, 0.012, hill, 0.01, 0.018, 0.06, 1.0, 7013u);
+        return tree_line(x, 0.012, near_ground(x), 0.01, 0.018, 0.06, 1.0, 7013u, clear);
     }
     // Hills: three rolling ridges with a scattering of conifers, small on
     // the middle ridge and larger on the near one.
@@ -371,11 +397,122 @@ fn land_height(x: f32, layer: i32) -> f32 {
     }
     if (layer == 1) {
         let ridge = 0.07 + 0.13 * fbm(vec2<f32>(x * 1.7 + 17.0, 4.5), 2, 7311u);
-        return tree_line(x + 11.0, 0.009, ridge, 0.01, 0.022, 0.1, 1.0, 7301u);
+        return tree_line(x + 11.0, 0.009, ridge, 0.01, 0.022, 0.1, 1.0, 7301u, vec2<f32>(0.0));
     }
-    let n = fbm(vec2<f32>(x * 2.3 + 2.0, 1.5), 2, 7003u);
-    let ridge = 0.02 + 0.14 * n * n;
-    return tree_line(x, 0.018, ridge, 0.03, 0.075, 0.12, 1.0, 7203u);
+    return tree_line(x, 0.018, near_ground(x), 0.03, 0.075, 0.12, 1.0, 7203u, clear);
+}
+
+// ---- the cabin yard ------------------------------------------------------
+//
+// From early December to the end of winter a cabin stands on the near ground
+// with two small conifers beside it, in a clearing. It is part of the near
+// layer's outline (see near_land), so it is lit, smoothed and cross-faded as
+// the land is; its window and the lights are painted over it (see decorate).
+// Lengths are screen heights, x from the cabin's middle, y up from its foot.
+
+const CABIN_HW: f32 = 0.03;   // half the cabin's width
+const EAVES: f32 = 0.022;
+const RIDGE: f32 = 0.044;
+const TREE_A: vec3<f32> = vec3<f32>(-0.062, 0.085, 0.022); // x, height, half-width
+const TREE_B: vec3<f32> = vec3<f32>(0.058, 0.062, 0.017);
+const YARD_HW: f32 = 0.1;     // nothing of the yard is further out than this
+const CLEARING: f32 = 0.105;  // no other near tree stands this close
+
+fn roof_height(x: f32) -> f32 {
+    return EAVES + (RIDGE - EAVES) * (1.0 - abs(x) / CABIN_HW);
+}
+
+// One of the yard's conifers, in four stepped tiers; -1 beside it.
+fn yard_tree(x: f32, t: vec3<f32>) -> f32 {
+    let v = 1.0 - abs(x - t.x) / t.z;
+    if (v <= 0.0) {
+        return -1.0;
+    }
+    return t.y * max(v - 0.16 * (1.0 - fract(v * 4.0)), 0.0);
+}
+
+// How high the yard stands at x; -1 where there is nothing.
+fn yard_height(x: f32) -> f32 {
+    var h = max(yard_tree(x, TREE_A), yard_tree(x, TREE_B));
+    if (abs(x) < CABIN_HW) {
+        h = max(h, roof_height(x));
+    }
+    if (x > 0.012 && x < 0.019) {
+        h = max(h, 0.047); // the chimney
+    }
+    return h;
+}
+
+// Where on the screen the cabin stands while the near land is on the stretch
+// at `offset`: each stretch has its own spot (on the lake, on the bank's
+// side), far enough in that the whole yard shows.
+fn cabin_x(offset: f32) -> f32 {
+    let aspect = u.res.x / u.res.y;
+    let h = hash2(vec2<i32>(i32(round(offset * 97.0)), 131), 8801u);
+    var x = (h - 0.5) * 0.7 * aspect;
+    if (u.horizon == 4u) {
+        x = land_side() * (0.2 + 0.2 * h) * aspect;
+    }
+    let reach = max(0.5 * aspect - CLEARING, 0.0);
+    return clamp(x, -reach, reach);
+}
+
+// The near layer's height at screen x on the stretch at `offset`, with the
+// cabin yard in it when there is one.
+fn near_land(x: f32, offset: f32) -> f32 {
+    var home = 0.0;
+    var clear = vec2<f32>(0.0);
+    if (u.window > 0.0) {
+        home = cabin_x(offset);
+        clear = vec2<f32>(home + offset, CLEARING);
+    }
+    // (One call for both cases: each copy of the land is slow to compile.)
+    var h = land_height(x + offset, 2, clear);
+    if (u.window > 0.0) {
+        h = max(h, near_ground(home + offset) + yard_height(x - home));
+    }
+    return h;
+}
+
+// A colour as the eye sees it (encoded), in the target's own encoding.
+fn to_target(c: vec3<f32>, srgb: bool) -> vec3<f32> {
+    return select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2)), srgb);
+}
+
+const WINDOW_AT: vec2<f32> = vec2<f32>(-0.011, 0.012);
+const WINDOW_HW: f32 = 0.0065;
+
+// The warm window and its glow, over the encoded colour `c` at `q`.
+fn window_over(c_in: vec3<f32>, q: vec2<f32>, px: f32) -> vec3<f32> {
+    let away = q - WINDOW_AT;
+    var c = c_in + vec3<f32>(0.2, 0.11, 0.03) * (u.window * exp(-dot(away, away) / (0.016 * 0.016)));
+    let edge = max(abs(away.x), abs(away.y)) - WINDOW_HW;
+    let pane = 1.0 - smoothstep(-0.5 * px, 0.5 * px, edge);
+    // The glazing bars.
+    let bar = 1.0 - smoothstep(0.0004, 0.0004 + px, min(abs(away.x), abs(away.y)));
+    let light = vec3<f32>(1.0, 0.74, 0.38) * ((0.35 + 0.65 * u.window) * (1.0 - 0.4 * bar));
+    c = mix(c, light, pane);
+    return c;
+}
+
+// The yard's paint over one stretch's colour `c_in` (in the target's
+// encoding): `cabin` is where that stretch's cabin stands (x, foot), and
+// `dark` the middle layer's colour, which the yard wears where the near land
+// is snow.
+fn decorate(c_in: vec3<f32>, p: vec2<f32>, cabin: vec2<f32>, dark: vec3<f32>, px: f32, srgb: bool) -> vec3<f32> {
+    let q = p - cabin;
+    if (abs(q.x) >= YARD_HW || q.y < -0.02 || q.y > 0.1) {
+        return c_in;
+    }
+    var c = c_in;
+    if (u.horizon == 2u) {
+        let top = yard_height(q.x);
+        let inside = smoothstep(-px, 0.0, q.y) * (1.0 - smoothstep(top - px, top + px, q.y));
+        c = mix(c, dark, inside);
+    }
+    var seen = select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), srgb);
+    seen = window_over(seen, q, px);
+    return to_target(seen, srgb);
 }
 
 // How strongly the aurora lights the land: 0 unless the Realistic look asks
@@ -499,11 +636,6 @@ fn land_x(p: vec2<f32>, layer: i32) -> f32 {
     return p.x + u.camera.x * 0.35 + u.pan * depth;
 }
 
-// Where screen column p.x falls on the stretch the near layer is fading to.
-fn near_x_to(p: vec2<f32>) -> f32 {
-    return p.x + u.near_to;
-}
-
 // Where `curtain` is called with these, the far curtain sees the sky
 // stretched and shifted.
 const FAR_X_SCALE: f32 = 0.8;
@@ -529,47 +661,53 @@ const FAR_X_SHIFT: f32 = 3.7;
 @fragment
 fn fs_columns(in: VsOut) -> @location(0) vec4<f32> {
     let row = i32(in.pos.y);
-    if (row >= 4) {
-        let p = screen_pos(in.uv);
-        if (row == 5) {
-            var refl = vec3<f32>(0.0);
-            if (u.horizon == 4u) {
-                refl = mirror_light(p.x);
-            }
-            var near_to = 0.0;
-            if (u.near_fade > 0.0) {
-                near_to = land_height(near_x_to(p), 2);
-            }
-            return vec4<f32>(refl, near_to);
-        }
-        return vec4<f32>(
-            land_height(land_x(p, 0), 0),
-            land_height(land_x(p, 1), 1),
-            land_height(land_x(p, 2), 2),
-            0.0,
-        );
-    }
-    if (in.pos.x >= u.res.x) {
+    if (row < 4 && in.pos.x >= u.res.x) {
         return vec4<f32>(0.0);
     }
-    let p = vec2<f32>((in.pos.x / u.res.x - 0.5) * (u.res.x / u.res.y), 0.0);
+    var p: vec2<f32>;
+    if (row >= 4) {
+        p = screen_pos(in.uv);
+    } else {
+        p = vec2<f32>((in.pos.x / u.res.x - 0.5) * (u.res.x / u.res.y), 0.0);
+    }
+    // The land's heights, worked out in one place for all the rows that need
+    // them: a copy for each use makes the shader very slow to compile.
+    var far = 0.0;
+    var middle = 0.0;
+    if (row == 2 || row == 4) {
+        far = land_height(land_x(p, 0), 0, vec2<f32>(0.0));
+        middle = land_height(land_x(p, 1), 1, vec2<f32>(0.0));
+    }
+    var near = 0.0;
+    var near_next = 0.0;
+    if (row == 2 || row >= 4) {
+        near = near_land(p.x, u.near_from);
+        if (u.near_fade > 0.0) {
+            near_next = near_land(p.x, u.near_to);
+        }
+    }
+    if (row == 5) {
+        var refl = vec3<f32>(0.0);
+        if (u.horizon == 4u) {
+            refl = mirror_light(p.x);
+        }
+        return vec4<f32>(refl, near_next);
+    }
+    if (row == 4) {
+        return vec4<f32>(far, middle, near, 0.0);
+    }
+    if (row == 2) {
+        if (u.near_fade > 0.0) {
+            near = min(near, near_next);
+        }
+        return vec4<f32>(0.0, max(far, max(middle, near)), 0.0, 0.0);
+    }
     let sky = sky_pos(p);
     if (row == 3) {
         if (u.realism == 1u) {
             return vec4<f32>(island_span(3, p.x), island_span(4, p.x));
         }
         return vec4<f32>(0.0);
-    }
-    if (row == 2) {
-        var near = land_height(land_x(p, 2), 2);
-        if (u.near_fade > 0.0) {
-            near = min(near, land_height(near_x_to(p), 2));
-        }
-        let tallest = max(
-            land_height(land_x(p, 0), 0),
-            max(land_height(land_x(p, 1), 1), near),
-        );
-        return vec4<f32>(0.0, tallest, 0.0, 0.0);
     }
     var curtain = vec3<f32>(0.0);
     if (u.realism == 1u) {
@@ -1240,6 +1378,9 @@ struct LandOut {
     @location(6) grain2: vec3<f32>,
     // How much the near land's colour rises at full rim light (see rim_light).
     @location(7) rim: vec3<f32>,
+    // Where the cabin stands (x, foot) on the stretch the near land is on,
+    // then on the one it is fading to (zeroes when there is no cabin).
+    @location(8) cabin: vec4<f32>,
 };
 
 // Layer `layer`'s colour at height y as the target stores it. A *Srgb target
@@ -1277,6 +1418,12 @@ fn land_vertex(i: u32, srgb: bool) -> LandOut {
     out.grain2 = strip_grain(2, y, light, srgb);
     let rimmed = land_tone(2, y, light[0], light[1]) + rim_light();
     out.rim = select(encode(rimmed), vec3<f32>(1.0) - exp(-rimmed * 1.2), srgb) - out.tone2;
+    out.cabin = vec4<f32>(0.0);
+    if (u.window > 0.0) {
+        let from_x = cabin_x(u.near_from);
+        let to_x = cabin_x(u.near_to);
+        out.cabin = vec4<f32>(from_x, near_ground(from_x + u.near_from), to_x, near_ground(to_x + u.near_to));
+    }
     return out;
 }
 
@@ -1386,11 +1533,18 @@ fn land_pixel(in: LandOut, srgb: bool) -> vec4<f32> {
     }
     let dither = (hash2(vec2<i32>(in.pos.xy), 9001u) - 0.5) / 255.0;
     var c = land_color(in, p.xy, x, last, tops, px, dither, false, srgb);
+    if (u.window > 0.0) {
+        c = decorate(c, p.xy, in.cabin.xy, in.tone1, px, srgb);
+    }
     // While the near land fades, the picture is a mix of the two stretches'
     // pictures: everything but the near layer is the same in both, so this is
     // the near layer's coverage fading from one to the other.
     if (fading) {
-        c = mix(c, land_color(in, p.xy, x, last, tops_to, px, dither, true, srgb), u.near_fade);
+        var next = land_color(in, p.xy, x, last, tops_to, px, dither, true, srgb);
+        if (u.window > 0.0) {
+            next = decorate(next, p.xy, in.cabin.zw, in.tone1, px, srgb);
+        }
+        c = mix(c, next, u.near_fade);
     }
     return vec4<f32>(c, 1.0);
 }

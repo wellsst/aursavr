@@ -778,3 +778,105 @@ fn efficient_ignores_the_meteor() {
     let flown = SceneParams { meteor: Some(a_meteor()), ..base };
     assert!(render(&gpu, &mut renderer, &base) == render(&gpu, &mut renderer, &flown));
 }
+
+/// The window's warm pixels as (x, y): far redder than anything else drawn
+/// with the lights off.
+fn warm(px: &[u8], (w, _): (u32, u32)) -> Vec<(u32, u32)> {
+    px.chunks_exact(4)
+        .enumerate()
+        .filter(|(_, c)| c[0] > 120 && c[0] > c[2] + 60)
+        .map(|(i, _)| (i as u32 % w, i as u32 / w))
+        .collect()
+}
+
+#[test]
+fn the_cabin_shows_on_every_horizon_and_leaves_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    // Landscape and portrait: the yard must stay on a narrow screen.
+    for size in [(640u32, 360u32), (360, 640)] {
+        for hz in Horizon::ALL {
+            let base = realistic(hz);
+            let plain = scene(&gpu, &mut renderer, &base, size);
+            let home = scene(&gpu, &mut renderer, &SceneParams { window: 1.0, ..base }, size);
+            let sky = (size.1 * 6 / 10) as usize * (size.0 * 4) as usize;
+            assert!(plain[..sky] == home[..sky], "{hz:?} {size:?}: the cabin reaches the sky");
+            let changed = changed_pixels(&plain, &home);
+            assert!(changed >= 100, "{hz:?} {size:?}: no cabin ({changed} pixels)");
+            let window = warm(&home, size);
+            assert!(window.len() >= 4, "{hz:?} {size:?}: no lit window ({})", window.len());
+            assert!(
+                window.iter().all(|&(x, _)| x > size.0 / 20 && x < size.0 - size.0 / 20),
+                "{hz:?} {size:?}: the window is at the screen's edge"
+            );
+            assert!(warm(&plain, size).is_empty(), "{hz:?}: the window test is not specific");
+        }
+    }
+}
+
+#[test]
+fn a_dim_window_is_dimmer() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let mut red = |window| {
+        let p = SceneParams { window, ..realistic(Horizon::Pines) };
+        let px = scene(&gpu, &mut renderer, &p, size);
+        px.chunks_exact(4).map(|c| u64::from(c[0])).sum::<u64>()
+    };
+    let (none, dim, full) = (red(0.0), red(0.5), red(1.0));
+    assert!(dim < full, "dim {dim} is not below full {full}");
+    assert!(none != dim);
+}
+
+#[test]
+fn efficient_ignores_the_window_and_lights() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    for hz in Horizon::ALL {
+        let base = params(6, hz);
+        let dressed = SceneParams { window: 1.0, lights: 1.0, ..base };
+        assert!(
+            render(&gpu, &mut renderer, &base) == render(&gpu, &mut renderer, &dressed),
+            "{hz:?}"
+        );
+    }
+}
+
+#[test]
+fn the_cabin_moves_with_the_stretch() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let mut middle = |near_from| {
+        let p = SceneParams { near_from, window: 1.0, ..realistic(Horizon::Forest) };
+        let at = warm(&scene(&gpu, &mut renderer, &p, size), size);
+        assert!(!at.is_empty(), "no window at {near_from}");
+        at.iter().map(|&(x, _)| f64::from(x)).sum::<f64>() / at.len() as f64
+    };
+    let (a, b) = (middle(0.0), middle(4.0));
+    assert!((a - b).abs() > 10.0, "the cabin stayed put ({a} and {b})");
+}
+
+#[test]
+fn a_fade_with_the_cabin_has_no_step() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in [Horizon::Forest, Horizon::Flat, Horizon::Lake] {
+        let base = SceneParams { window: 1.0, lights: 1.0, ..realistic(hz) };
+        let mut shot = |near_from, near_to, near_fade| {
+            let p = SceneParams { near_from, near_to, near_fade, ..base };
+            scene(&gpu, &mut renderer, &p, size)
+        };
+        let (hold_a, hold_b) = (shot(0.0, 0.0, 0.0), shot(4.0, 4.0, 0.0));
+        let start = changed_pixels(&hold_a, &shot(0.0, 4.0, 1e-6));
+        let end = changed_pixels(&hold_b, &shot(0.0, 4.0, 1.0));
+        assert_eq!((start, end), (0, 0), "{hz:?}: a step at a fade's end");
+    }
+}
