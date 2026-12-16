@@ -34,7 +34,7 @@ const COLUMN_ROWS: u32 = 8;
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (592 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (608 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -67,6 +67,8 @@ struct Uniforms {
     /// One target pixel in screen heights.
     target_px: f32,
     loop_clock: f32,
+    fireflies: f32,
+    _fireflies_pad: [f32; 3],
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
@@ -132,6 +134,9 @@ impl Uniforms {
             snowfall: if real { p.snowfall } else { 0.0 },
             target_px: 1.0 / target_height.max(1) as f32,
             loop_clock: p.loop_clock,
+            // (The snowfield is snow all year: none there.)
+            fireflies: if real && p.horizon != Horizon::Flat { p.fireflies } else { 0.0 },
+            _fireflies_pad: [0.0; 3],
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [
@@ -174,6 +179,8 @@ pub struct Renderer {
     burst_pipeline: wgpu::RenderPipeline,
     /// Draws the falling snow in front of everything.
     flake_pipeline: wgpu::RenderPipeline,
+    /// Draws the fireflies over the land.
+    firefly_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     offscreen: Option<Offscreen>,
@@ -310,6 +317,7 @@ impl Renderer {
         let meteor_entry = if srgb { "fs_meteor_srgb" } else { "fs_meteor" };
         let burst_entry = if srgb { "fs_burst_srgb" } else { "fs_burst" };
         let flake_entry = if srgb { "fs_flake_srgb" } else { "fs_flake" };
+        let firefly_entry = if srgb { "fs_firefly_srgb" } else { "fs_firefly" };
         // The upscale draws the sky's part of the picture; a second draw lays
         // the land over its band along the horizon at the target's resolution.
         let blit_pipeline = fullscreen_pipeline(
@@ -376,6 +384,16 @@ impl Renderer {
             Some(screen),
             "flake pipeline",
         );
+        let firefly_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_firefly",
+            firefly_entry,
+            target_format,
+            Some(screen),
+            "firefly pipeline",
+        );
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("upscale sampler"),
@@ -400,6 +418,7 @@ impl Renderer {
             meteor_pipeline,
             burst_pipeline,
             flake_pipeline,
+            firefly_pipeline,
             blit_layout,
             sampler,
             offscreen: None,
@@ -505,7 +524,11 @@ impl Renderer {
             }
             if uniforms.snowfall > 0.0 {
                 pass.set_pipeline(&self.flake_pipeline);
-                pass.draw(0..6 * flake_count(size), 0..1);
+                pass.draw(0..6 * crowd(FLAKES, size), 0..1);
+            }
+            if uniforms.fireflies > 0.0 {
+                pass.set_pipeline(&self.firefly_pipeline);
+                pass.draw(0..6 * crowd(FIREFLIES, size), 0..1);
             }
         }
     }
@@ -591,12 +614,17 @@ impl Renderer {
     }
 }
 
-/// How many flakes can fall on a screen: the same crowd for its shape, fewer
-/// on a small one.
-fn flake_count((w, h): (u32, u32)) -> u32 {
+/// How many snowflakes, and how many fireflies, a 16:9 screen of 720 rows or
+/// more has.
+const FLAKES: f32 = 220.0;
+const FIREFLIES: f32 = 24.0;
+
+/// How many of `per_screen` small things a screen has: the same crowd for its
+/// shape, fewer on a small one.
+fn crowd(per_screen: f32, (w, h): (u32, u32)) -> u32 {
     let aspect = w.max(1) as f32 / h.max(1) as f32;
     let small = (h as f32 / 720.0).clamp(0.25, 1.0);
-    (220.0 * aspect / (16.0 / 9.0) * small).round() as u32
+    (per_screen * aspect / (16.0 / 9.0) * small).round() as u32
 }
 
 fn fullscreen_pipeline(
@@ -661,9 +689,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_592_bytes() {
+    fn uniform_block_is_608_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 592);
+        assert_eq!(size, 608);
         assert_eq!(size % 16, 0);
     }
 }

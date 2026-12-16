@@ -36,6 +36,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         meteor: None,
         bursts: [None; 3],
         snow: 0.0,
+        fireflies: 0.0,
         snowfall: 0.0,
         loop_clock: 0.0,
     }
@@ -1267,4 +1268,120 @@ fn the_middle_mountain_is_snowed_wholly() {
     gains.sort_unstable();
     let gain = gains[gains.len() / 2];
     assert!(gain >= 35, "the middle mountain gained only {gain}");
+}
+
+/// The pixels fireflies brighten, with `out` of them out at `clock`.
+fn fireflies(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    hz: Horizon,
+    size: (u32, u32),
+    out: f32,
+    clock: f32,
+) -> Vec<usize> {
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let base = SceneParams { loop_clock: clock, ..realistic(hz) };
+    let lit = SceneParams { fireflies: out, ..base };
+    let without = render_target(gpu, renderer, &base, format, size, size, 0.5);
+    let with = render_target(gpu, renderer, &lit, format, size, size, 0.5);
+    let changed = brighter(&without, &with, 25);
+    // Nothing else moves: fireflies only add light.
+    assert!(without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) >= luma(a)));
+    changed
+}
+
+/// A spread of moments across the loop.
+const MOMENTS: [f32; 6] = [0.05, 0.21, 0.37, 0.53, 0.69, 0.85];
+
+#[test]
+fn fireflies_are_a_few_lights_low_over_the_ground() {
+    let Some(gpu) = gpu() else { return };
+    let size = (1280u32, 720u32);
+    let area = (size.0 * size.1) as usize;
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    for hz in [Horizon::Pines, Horizon::Mountains, Horizon::Forest, Horizon::Lake] {
+        let mut all = 0;
+        for clock in MOMENTS {
+            let lit = fireflies(&gpu, &mut renderer, hz, size, 1.0, clock);
+            all += lit.len();
+            assert!(lit.len() < area / 1000, "{hz:?}: a swarm ({})", lit.len());
+            let highest = lit.iter().map(|i| i / size.0 as usize).min();
+            assert!(
+                highest.is_none_or(|y| y > size.1 as usize * 82 / 100),
+                "{hz:?}: one flies high, at row {highest:?}"
+            );
+        }
+        assert!(all > 150, "{hz:?}: hardly any light ({all})");
+    }
+    // Fewer at the start of June than at midsummer.
+    let count = |renderer: &mut Renderer, out| -> usize {
+        MOMENTS
+            .iter()
+            .map(|&c| fireflies(&gpu, renderer, Horizon::Pines, size, out, c).len())
+            .sum()
+    };
+    let (few, many) = (count(&mut renderer, 0.2), count(&mut renderer, 1.0));
+    assert!(few > 0 && few * 2 < many, "{few} then {many}");
+}
+
+#[test]
+fn fireflies_drift_blink_and_loop() {
+    let Some(gpu) = gpu() else { return };
+    let size = (1280u32, 720u32);
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut at = |clock| fireflies(&gpu, &mut renderer, Horizon::Lake, size, 1.0, clock);
+    let now = at(0.3);
+    // Four seconds on, other ones are lit, or the same ones elsewhere.
+    assert!(now != at(0.3 + 4.0 / 600.0));
+    // A thirtieth of a second on, nearly the same light is where it was.
+    let next = at(0.3 + 1.0 / 18000.0);
+    let kept = now.iter().filter(|i| next.contains(i)).count();
+    assert!(kept * 10 > now.len() * 8, "{kept} of {} held", now.len());
+    assert!(at(0.0) == at(1.0), "the loop does not close");
+}
+
+#[test]
+fn fireflies_show_on_a_tiny_screen_and_not_on_snow_or_in_efficient() {
+    let Some(gpu) = gpu() else { return };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+    let tiny: usize = MOMENTS
+        .iter()
+        .map(|&c| fireflies(&gpu, &mut renderer, Horizon::Pines, (152, 112), 1.0, c).len())
+        .sum();
+    assert!(tiny > 6, "the fireflies are lost ({tiny})");
+    let size = (640, 360);
+    for c in MOMENTS {
+        let lit = fireflies(&gpu, &mut renderer, Horizon::Flat, size, 1.0, c);
+        assert!(lit.is_empty(), "fireflies on the snowfield");
+    }
+    let plain = params(6, Horizon::Pines);
+    let summer = SceneParams { fireflies: 1.0, loop_clock: 0.3, ..plain };
+    assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &summer));
+}
+
+#[test]
+fn fireflies_are_warm_in_both_target_formats() {
+    let Some(gpu) = gpu() else { return };
+    let size = (1280u32, 720u32);
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let (mut red, mut green, mut blue) = (0u32, 0u32, 0u32);
+        for clock in MOMENTS {
+            let base = SceneParams { loop_clock: clock, ..realistic(Horizon::Pines) };
+            let lit = SceneParams { fireflies: 1.0, ..base };
+            let a = render_target(&gpu, &mut renderer, &base, format, size, size, 0.5);
+            let b = render_target(&gpu, &mut renderer, &lit, format, size, size, 0.5);
+            for i in brighter(&a, &b, 25) {
+                let px = i * 4;
+                red += u32::from(b[px] - a[px].min(b[px]));
+                green += u32::from(b[px + 1] - a[px + 1].min(b[px + 1]));
+                blue += u32::from(b[px + 2] - a[px + 2].min(b[px + 2]));
+            }
+        }
+        // Yellow-green: nothing like the aurora's teal.
+        assert!(green >= red && red > blue * 3 / 2, "{format:?}: {red} {green} {blue}");
+    }
 }

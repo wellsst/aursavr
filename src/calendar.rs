@@ -23,6 +23,8 @@ pub struct Occasion {
     pub burst_radius: f32,
     /// How much snow lies on the ground, 0 to 1; it can fall while any lies.
     pub snow: f32,
+    /// How many of the summer's fireflies are out, 0 to 1.
+    pub fireflies: f32,
 }
 
 impl Occasion {
@@ -34,6 +36,7 @@ impl Occasion {
         fireworks_per_minute: 0.0,
         burst_radius: 0.0,
         snow: 0.0,
+        fireflies: 0.0,
     };
 }
 
@@ -97,6 +100,17 @@ fn snow(date: Date) -> f32 {
     }
 }
 
+/// Fireflies: a few on 1 June, the full number from the 21st to the end of
+/// July, thinning through August.
+fn fireflies(date: Date) -> f32 {
+    match (date.month, date.day) {
+        (6, d @ 1..=20) => 0.2 + 0.8 * f32::from(d - 1) / 20.0,
+        (6, _) | (7, _) => 1.0,
+        (8, d) => 1.0 - f32::from(d) / 32.0,
+        _ => 0.0,
+    }
+}
+
 /// The occasion on `date`.
 pub fn occasion(date: Date) -> Occasion {
     let (fireworks_per_minute, burst_radius) = fireworks(date);
@@ -107,6 +121,7 @@ pub fn occasion(date: Date) -> Occasion {
         fireworks_per_minute,
         burst_radius,
         snow: snow(date),
+        fireflies: fireflies(date),
     }
 }
 
@@ -295,6 +310,25 @@ mod tests {
             assert!(snow(2, day) < snow(2, day - 1), "2-{day}");
         }
         assert!(snow(2, 1) > 0.9 && snow(2, 29) > 0.0 && snow(2, 29) < 0.1);
+    }
+
+    #[test]
+    fn fireflies_come_in_june_and_are_gone_by_september() {
+        let out = |m, d| on(m, d).fireflies;
+        for (m, d) in [(1, 1), (5, 31), (9, 1), (10, 15), (12, 25)] {
+            assert_eq!(out(m, d), 0.0, "{m}-{d}");
+        }
+        assert!(close(out(6, 1), 0.2), "a few: {}", out(6, 1));
+        for (m, d) in [(6, 21), (6, 30), (7, 1), (7, 31)] {
+            assert_eq!(out(m, d), 1.0, "{m}-{d}");
+        }
+        for day in 2..=21 {
+            assert!(out(6, day) > out(6, day - 1), "6-{day}");
+        }
+        for day in 2..=31 {
+            assert!(out(8, day) < out(8, day - 1), "8-{day}");
+        }
+        assert!(out(8, 1) > 0.9 && out(8, 31) > 0.0 && out(8, 31) < 0.1);
     }
 
     #[test]

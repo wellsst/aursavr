@@ -594,7 +594,7 @@ fn look_rows(ui: &mut egui::Ui, cfg: &mut Config, custom: &mut [[u8; 3]; 3]) {
         ui,
         if cfg.realism == Realism::Realistic { "Occasions" } else { "Occasions (Realistic only)" },
         cfg.realism == Realism::Realistic,
-        Some("Follow the year: a cabin and snow in winter, fairy lights that build up to Christmas, fireworks around New Year, and shooting stars that come more often on meteor shower nights."),
+        Some("Follow the year: a cabin and snow in winter, fairy lights that build up to Christmas, fireworks around New Year, fireflies in summer, and shooting stars that come more often on meteor shower nights."),
         |ui| {
             egui::ComboBox::from_id_salt("occasions")
                 .selected_text(occasions_name(cfg.occasions))

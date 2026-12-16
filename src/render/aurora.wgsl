@@ -62,6 +62,10 @@ struct Uniforms {
     snowfall: f32,       // how heavily it is snowing, 0..1
     target_px: f32,      // one target pixel in screen heights
     loop_clock: f32,     // where the flakes' and fireflies' loop is, 0..1
+    fireflies: f32,      // how many of the fireflies are out, 0..1
+    fireflies_pad0: f32,
+    fireflies_pad1: f32,
+    fireflies_pad2: f32,
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
@@ -1932,4 +1936,80 @@ fn fs_flake(in: FlakeOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_flake_srgb(in: FlakeOut) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(flake_pixel(in), vec3<f32>(2.2)), 1.0);
+}
+
+// ---- fireflies -----------------------------------------------------------
+//
+// Summer's: one small quad each, drawn over the finished picture at the
+// target's own resolution. Each wanders about a home low over the near ground
+// and blinks, a whole number of times in one loop of u.loop_clock.
+
+struct FireflyOut {
+    @builtin(position) pos: vec4<f32>,
+    // Where the pixel is from its middle, in target pixels.
+    @location(0) at: vec2<f32>,
+    // Its radius in target pixels, and how brightly it glows now.
+    @location(1) @interpolate(flat) look: vec2<f32>,
+};
+
+fn firefly_hash(n: i32, salt: i32) -> f32 {
+    return hash2(vec2<i32>(n, salt), 7717u);
+}
+
+// Where something that goes round `rounds` times in the loop is now, 0..1,
+// from its own start. (fract first, so that the loop closes exactly.)
+fn firefly_cycle(n: i32, salt: i32, rounds: f32) -> f32 {
+    return fract(firefly_hash(n, salt) + fract(u.loop_clock * rounds));
+}
+
+@vertex
+fn vs_firefly(@builtin(vertex_index) i: u32) -> FireflyOut {
+    let n = i32(i / 6u);
+    let aspect = u.res.x / u.res.y;
+    // Two wanders each way, slow and slower, so that no path is a circle.
+    let a = floor(14.0 + 14.0 * firefly_hash(n, 0));
+    let b = floor(20.0 + 14.0 * firefly_hash(n, 1));
+    let turn = 6.2831853;
+    let wander = vec2<f32>(
+        0.022 * sin(turn * firefly_cycle(n, 2, a))
+            + 0.007 * sin(turn * firefly_cycle(n, 3, 2.0 * b + 1.0)),
+        0.011 * sin(turn * firefly_cycle(n, 4, b))
+            + 0.004 * sin(turn * firefly_cycle(n, 5, 3.0 * a)));
+    let home = vec2<f32>((firefly_hash(n, 6) - 0.5) * aspect, 0.02 + 0.09 * firefly_hash(n, 7));
+
+    // It glows for the first three tenths of each blink and is dark after.
+    let blinks = floor(60.0 + 50.0 * firefly_hash(n, 8));
+    let q = firefly_cycle(n, 9, blinks) / 0.3;
+    let level = smoothstep(0.0, 0.35, q) * (1.0 - smoothstep(0.5, 1.0, q));
+    // They come out one by one in June and go in one by one in August.
+    let due = 0.7 * firefly_hash(n, 10);
+    let glow = level * smoothstep(due, due + 0.3, u.fireflies);
+    let radius = max(1.0, (0.0013 + 0.0006 * firefly_hash(n, 11)) / u.target_px);
+
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+    var out: FireflyOut;
+    // (A dark one gets no pixels at all.)
+    out.at = corner * select(0.0, 4.0 * radius + 1.0, glow > 0.0);
+    out.look = vec2<f32>(radius, glow);
+    let p = home + wander + out.at * u.target_px;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// A bright middle in a faint halo, yellow-green, encoded.
+fn firefly_pixel(in: FireflyOut) -> vec3<f32> {
+    let d = dot(in.at, in.at) / (in.look.x * in.look.x);
+    let light = in.look.y * (0.82 * exp(-d) + 0.18 * exp(-d / 4.0));
+    return vec3<f32>(0.78, 1.0, 0.3) * light;
+}
+
+@fragment
+fn fs_firefly(in: FireflyOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(firefly_pixel(in), 1.0);
+}
+
+@fragment
+fn fs_firefly_srgb(in: FireflyOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(firefly_pixel(in), vec3<f32>(2.2)), 1.0);
 }

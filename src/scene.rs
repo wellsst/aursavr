@@ -165,6 +165,8 @@ pub struct SceneParams {
     pub bursts: [Option<Burst>; LANES],
     /// How much snow lies on the ground, 0..1.
     pub snow: f32,
+    /// How many of the fireflies are out, 0..1.
+    pub fireflies: f32,
     /// How heavily it is snowing, 0..1.
     pub snowfall: f32,
     /// Where the flakes' and fireflies' loop is, 0..1.
@@ -252,6 +254,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         meteor: None,
         bursts: [None; LANES],
         snow: 0.0,
+        fireflies: 0.0,
         snowfall: 0.0,
         loop_clock: 0.0,
     }
@@ -269,8 +272,11 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.meteor = meteor(t, today.meteors_per_minute, p.seed);
     p.bursts = fireworks(t, today.fireworks_per_minute, today.burst_radius, p.seed);
     p.snow = today.snow;
+    p.fireflies = today.fireflies;
     if today.snow > 0.0 {
         p.snowfall = snowfall(t);
+    }
+    if today.snow > 0.0 || today.fireflies > 0.0 {
         p.loop_clock = loop_clock(t);
     }
 }
@@ -341,7 +347,20 @@ mod tests {
         assert!(snowing(1, 10) && !snowing(6, 15));
         assert!(at(1, 10, Occasions::Auto, 150.0).2 > 0.2, "the flakes do not move");
         assert_eq!(at(1, 10, Occasions::Off, 300.0), (0.0, 0.0, 0.0));
-        assert_eq!(at(6, 15, Occasions::Auto, 300.0), (0.0, 0.0, 0.0));
+        assert_eq!(at(4, 15, Occasions::Auto, 300.0), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn decorate_lets_fireflies_out_in_summer_only() {
+        let at = |month, day, occasions, t| {
+            let mut p = scene_params(&cfg(), 0.0, 1);
+            p.realism = Realism::Realistic;
+            decorate(&mut p, occasions, Some(Date { month, day }), t);
+            (p.fireflies, p.loop_clock)
+        };
+        assert_eq!(at(7, 10, Occasions::Auto, 150.0), (1.0, 0.25));
+        assert_eq!(at(7, 10, Occasions::Off, 150.0), (0.0, 0.0));
+        assert_eq!(at(3, 15, Occasions::Auto, 150.0), (0.0, 0.0));
     }
 
     #[test]

@@ -29,6 +29,7 @@
 //!   half-way and fading.
 //! - `AURSAVR_SNOW=<0..1>` lays that much snow and makes it snow heavily, the
 //!   flakes moving with each frame's time.
+//! - `AURSAVR_FIREFLIES=<0..1>` lets that many fireflies out, likewise moving.
 //! - `AURSAVR_DETAIL=light|standard|rich` picks the Realistic detail level.
 //! - `AURSAVR_TREES=simple|natural` picks the Realistic tree shape (default
 //!   natural), `AURSAVR_TREELIGHT=off|soft|rich` how the aurora lights the land
@@ -157,6 +158,8 @@ fn main() {
 
     let forced_snow: Option<f32> =
         std::env::var("AURSAVR_SNOW").ok().and_then(|v| v.parse().ok());
+    let forced_fireflies: Option<f32> =
+        std::env::var("AURSAVR_FIREFLIES").ok().and_then(|v| v.parse().ok());
 
     let mut shoot = |horizon: Horizon, seed: u32, time: f32| -> Vec<u8> {
         let (camera, pan, near) = match cam_speed {
@@ -193,6 +196,7 @@ fn main() {
             meteor: None,
             bursts: [None; 3],
             snow: 0.0,
+            fireflies: 0.0,
             snowfall: 0.0,
             loop_clock: 0.0,
         };
@@ -202,6 +206,10 @@ fn main() {
         }
         if let Some(lying) = forced_snow {
             (params.snow, params.snowfall) = (lying, 1.0);
+            params.loop_clock = aursavr::snow::loop_clock(time);
+        }
+        if let Some(out) = forced_fireflies {
+            params.fireflies = out;
             params.loop_clock = aursavr::snow::loop_clock(time);
         }
         if let Some(bursts) = forced_bursts {
