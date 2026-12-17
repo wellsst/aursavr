@@ -8,6 +8,8 @@
 //!
 //! Usage: cargo run --release --example bench -- [seconds] [fps] [scale] [WxH ...]
 //! Defaults: 30 s, 30 fps, scale 0.5, targets 3440x1440 and 1920x1080.
+//! `AURSAVR_SCENE=geese|owl|deer|fox` holds that animal in the picture (the
+//! wildlife is otherwise on its natural schedule).
 
 use aursavr::config::Config;
 use aursavr::frame::budgeted_scale;
@@ -115,6 +117,7 @@ fn main() {
     // AURSAVR_MOON=0..1 hangs the moon at that phase (0.5 is full); without
     // it there is no moon, so the bench is the same on any night.
     let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
+    let forced = std::env::var("AURSAVR_SCENE").ok();
     let interval = Duration::from_secs(1) / fps.max(1);
     let start = Instant::now();
     let mut next = start;
@@ -127,6 +130,19 @@ fn main() {
             decorate(&mut params, cfg.occasions, date, t);
             aursavr::scene::add_moon(&mut params, cfg.moon, moon);
             aursavr::scene::add_wildlife(&mut params, cfg.wildlife, date, t);
+            // AURSAVR_SCENE=geese|owl|deer|fox holds that animal in the picture.
+            if let Some(what) = forced.as_deref() {
+                use aursavr::wildlife::{Beast, Flock, Visitor};
+                let flock = |count, size, owl| Flock { y: 0.7, dir: 1.0, progress: 0.5, size, count, beat: (t * 0.37).fract(), owl };
+                let walker = |beast, size| Visitor { beast, x: -0.15, dir: 1.0, size, gait: (t * 0.9).fract() };
+                match what {
+                    "geese" => params.flock = Some(flock(7, 0.013, false)),
+                    "owl" => params.flock = Some(flock(1, 0.047, true)),
+                    "deer" => params.visitor = Some(walker(Beast::Deer, 0.05)),
+                    "fox" => params.visitor = Some(walker(Beast::Fox, 0.024)),
+                    _ => {}
+                }
+            }
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bench") });
             renderer.render(&mut encoder, view, *size, budgeted_scale(scale, *size), &params);
