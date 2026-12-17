@@ -32,7 +32,7 @@ Anyone on Windows 10 or 11. It was published as open source (MIT OR Apache-2.0) 
   - Performance: frame-rate cap, resolution scale, battery behaviour (on/off, battery frame rate), blank secondary monitors.
   - Reset to defaults.
 - Config stored in `%APPDATA%\aursavr\config.toml` (no registry).
-- Install via a PowerShell script that copies the `.scr` into place and registers it.
+- Install from the program itself: the downloaded `.exe` opens the settings window, whose banner offers **Set as my screensaver** (saves the settings, copies itself to `%LOCALAPPDATA%\aursavr\aursavr.scr`, selects it, prepares the graphics), **Replace it with this one** when a different copy is installed, and **Uninstall**. Per user, no admin. The licence texts are inside the program. The PowerShell scripts remain, for the zip and for building from source.
 
 ## Efficiency targets (what "done" means)
 

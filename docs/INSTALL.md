@@ -2,6 +2,16 @@
 
 In the commands below, `aursavr.scr` stands for the installed file. In PowerShell run it as `& "$env:LOCALAPPDATA\aursavr\aursavr.scr" /s` (it is not on your PATH, and PowerShell does not expand `%LOCALAPPDATA%`).
 
+## The easy way
+
+Download the `.exe` from the repository's Releases page and double-click it. It opens the settings window; press **Set as my screensaver** at the top. That saves your settings, copies the program to `%LOCALAPPDATA%\aursavr\aursavr.scr` (no admin needed), selects it as your screensaver and prepares the graphics. Your idle time is left as it is, or set to 10 minutes if Windows has none. The download can then be deleted.
+
+If the window reports a different copy installed (an older version, say), **Replace it with this one** updates it.
+
+**Uninstall** in the same window removes the screensaver and keeps your settings. If you open the window from Screen Saver Settings, it is the installed file itself that is running, and Windows cannot delete a running program: it is renamed to `aursavr.old` in that folder, which you can delete after closing the window.
+
+The **Licences** link shows the licences of aursavr and the libraries in it.
+
 ## From a release zip
 
 Download the zip from the repository's Releases page and unzip it. It holds `aursavr.exe` next to `install.ps1` and `uninstall.ps1`; in PowerShell, from that folder:

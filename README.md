@@ -12,22 +12,20 @@ It draws aurora over a starfield and a layered landscape horizon (pines, forest 
 
 ## Install
 
-Download the latest zip from [Releases](https://github.com/wellsst/aursavr/releases). Before unzipping, right-click the zip, choose Properties and tick **Unblock** if it is offered, or SmartScreen may block the saver. Then open PowerShell in the unzipped folder and run:
+Download the latest `.exe` from [Releases](https://github.com/wellsst/aursavr/releases), double-click it, and press **Set as my screensaver** at the top of the window. It installs for the current user only (no admin). Once it is installed you can delete the download.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
+To uninstall, run that file (or the screensaver's Settings in Windows) again and press **Uninstall**. Your settings in `%APPDATA%\aursavr` are kept.
 
-It installs for the current user only (no admin) and makes aursavr your screensaver. Try it, and open its settings, with:
+The program is not code-signed, so Windows SmartScreen may warn the first time you run it.
+
+If you prefer scripts, the release zip holds `install.ps1` and `uninstall.ps1`; see [docs/INSTALL.md](https://github.com/wellsst/aursavr/blob/main/docs/INSTALL.md). Once installed, you can try the screensaver and open its settings with:
 
 ```powershell
 & "$env:LOCALAPPDATA\aursavr\aursavr.scr" /s    # any key or mouse movement exits
 & "$env:LOCALAPPDATA\aursavr\aursavr.scr" /c    # settings, with a live preview
 ```
 
-To uninstall, run `powershell -ExecutionPolicy Bypass -File uninstall.ps1` from the same folder. Your settings in `%APPDATA%\aursavr` are kept.
-
-The binary is not code-signed, so Windows SmartScreen may warn the first time you run it. See [docs/INSTALL.md](https://github.com/wellsst/aursavr/blob/main/docs/INSTALL.md) for details, troubleshooting, and the `-System` install, or to build it yourself.
+[docs/INSTALL.md](https://github.com/wellsst/aursavr/blob/main/docs/INSTALL.md) also covers troubleshooting, the `-System` install and building it yourself.
 
 Needs Windows 10 or 11 and a GPU with Vulkan or DirectX 12 drivers. Without one it shows black screens that still exit on input, and says why in `%APPDATA%\aursavr\aursavr.log`.
 

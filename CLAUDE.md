@@ -16,7 +16,7 @@ Confirmed by the author (versions are the latest stable seen on crates.io on 202
 - `windows` 0.101.x: screensaver args (`/s`, `/c`, `/p`), power/battery state.
 - `egui` / `eframe` 0.38.x: settings window, with a live preview from the same renderer.
 - `serde` + `toml`: config at `%APPDATA%\aursavr\config.toml`.
-- Install via a PowerShell script (no installer in v1).
+- Install from the settings window's banner (`src/install.rs`, `src/install_ui.rs`), with PowerShell scripts doing the same for source builds. No separate installer program.
 
 Reference/test machine: Intel Core i9-13900HK, Intel Iris Xe integrated GPU, with a 3440x1440 primary and a 1920x1080 secondary display. Measure efficiency on it.
 

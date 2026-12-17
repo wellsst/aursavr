@@ -1,7 +1,6 @@
 <#
 .SYNOPSIS
-Builds the release zip (aursavr.exe, install and uninstall scripts, licences)
-without leaking the build machine's paths or user name into the binary.
+Builds the release files without leaking the build machine's paths or user name into the binary.
 
 .DESCRIPTION
 A default Rust release build embeds absolute source paths (the user profile's
@@ -9,7 +8,9 @@ A default Rust release build embeds absolute source paths (the user profile's
 into <repo>\target-release with those prefixes remapped, then scans the exe for
 the user name and the paths and refuses to package it if any are found.
 
-Output: <repo>\dist\aursavr-v<version>-windows-x64.zip and a .sha256 file.
+Output in <repo>\dist, each with a .sha256 file:
+  aursavr-v<version>-windows-x64.exe  the program alone; double-click to install
+  aursavr-v<version>-windows-x64.zip  the program, scripts and licences
 Run from anywhere:  powershell -ExecutionPolicy Bypass -File scripts\release.ps1
 
 .PARAMETER SkipBuild
@@ -88,10 +89,16 @@ foreach ($f in 'scripts\install.ps1', 'scripts\uninstall.ps1', 'LICENSE-MIT', 'L
 $zip = Join-Path $dist "$name.zip"
 Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
-$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
-# LF line ending, no BOM, so `sha256sum -c` accepts it on any system.
-[IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n")
+# The program on its own: it installs itself from its settings window and
+# carries the licence texts inside it.
+$single = Join-Path $dist "$name.exe"
+Copy-Item -LiteralPath $exe -Destination $single -Force
 
 Write-Host ''
-Write-Host "Built: $zip"
-Write-Host "SHA-256: $hash"
+foreach ($file in $single, $zip) {
+    $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower()
+    # LF line ending, no BOM, so `sha256sum -c` accepts it on any system.
+    [IO.File]::WriteAllText("$file.sha256", "$hash  $(Split-Path -Leaf $file)`n")
+    Write-Host "Built: $file"
+    Write-Host "SHA-256: $hash"
+}
