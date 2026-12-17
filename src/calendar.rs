@@ -27,6 +27,8 @@ pub struct Occasion {
     pub fireflies: f32,
     /// How far into Halloween it is, 0 to 1: pumpkins and then bats.
     pub halloween: f32,
+    /// Flocks of geese crossing the sky per hour, on average, on each screen.
+    pub geese_per_hour: f32,
 }
 
 impl Occasion {
@@ -40,6 +42,7 @@ impl Occasion {
         snow: 0.0,
         fireflies: 0.0,
         halloween: 0.0,
+        geese_per_hour: 0.0,
     };
 }
 
@@ -126,6 +129,29 @@ fn halloween(date: Date) -> f32 {
     }
 }
 
+/// How many days either side of a peak the geese's migration reaches.
+const MIGRATION_REACH: f32 = 21.0;
+
+/// The geese's two migrations: peak (month, day) and flocks per hour then.
+/// The rate is for the look of it: rare even at the peak.
+const MIGRATIONS: [(u8, u8, f32); 2] = [
+    (4, 5, 6.0),   // spring, north
+    (10, 10, 5.0), // autumn, south
+];
+
+/// Geese cross the sky only while they migrate, building over three weeks to
+/// each peak and dying away over three more.
+fn geese(date: Date) -> f32 {
+    let today = day_of_year(date);
+    let mut rate = 0.0f32;
+    for (month, day, peak) in MIGRATIONS {
+        let apart = today.abs_diff(day_of_year(Date { month, day }));
+        let apart = f32::from(apart.min(YEAR_DAYS - apart));
+        rate = rate.max(peak * (1.0 - apart / MIGRATION_REACH).max(0.0));
+    }
+    rate
+}
+
 /// The occasion on `date`.
 pub fn occasion(date: Date) -> Occasion {
     let (fireworks_per_minute, burst_radius) = fireworks(date);
@@ -138,6 +164,7 @@ pub fn occasion(date: Date) -> Occasion {
         snow: snow(date),
         fireflies: fireflies(date),
         halloween: halloween(date),
+        geese_per_hour: geese(date),
     }
 }
 
@@ -247,6 +274,34 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn geese_fly_in_spring_and_autumn_and_not_in_between() {
+        for (m, d) in [(1, 15), (2, 10), (6, 15), (7, 20), (8, 1), (12, 25), (3, 14), (4, 27)] {
+            assert_eq!(on(m, d).geese_per_hour, 0.0, "{m}-{d}");
+        }
+        // The peaks, with the autumn one a little weaker than the spring's.
+        assert!(close(on(4, 5).geese_per_hour, 6.0), "{}", on(4, 5).geese_per_hour);
+        assert!(close(on(10, 10).geese_per_hour, 5.0), "{}", on(10, 10).geese_per_hour);
+        // Building and dying away over three weeks, a little each day.
+        let mut last = 0.0;
+        for day in 15..=31 {
+            let now = on(3, day).geese_per_hour;
+            assert!(now >= last, "3-{day}: {now} after {last}");
+            last = now;
+        }
+        for day in 1..=5 {
+            let now = on(4, day).geese_per_hour;
+            assert!(now >= last, "4-{day}: {now} after {last}");
+            last = now;
+        }
+        for day in 6..=26 {
+            let now = on(4, day).geese_per_hour;
+            assert!(now <= last, "4-{day}: {now} after {last}");
+            last = now;
+        }
+        assert!(on(9, 25).geese_per_hour > 0.0 && on(10, 30).geese_per_hour > 0.0);
     }
 
     #[test]
