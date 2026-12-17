@@ -45,6 +45,8 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         visitor: None,
         loon: None,
         planets: None,
+        satellite: None,
+        milky_way: None,
     }
 }
 
@@ -2056,4 +2058,156 @@ fn the_land_hides_planets_and_efficient_draws_none() {
     let still = scene(&gpu, &mut renderer, &efficient, size);
     let with = scene(&gpu, &mut renderer, &SceneParams { planets: two(Kind::Venus, (-0.2, 0.6), (0.25, 0.5)), ..efficient }, size);
     assert!(still == with, "the Efficient look drew a planet");
+}
+
+// ---- satellites and the Milky Way ----------------------------------------
+
+fn a_satellite(x: f32, y: f32, glow: f32) -> Option<aursavr::satellite::Satellite> {
+    Some(aursavr::satellite::Satellite { place: [x, y], glow })
+}
+
+fn a_milky_way(strength: f32) -> Option<aursavr::milkyway::MilkyWay> {
+    Some(aursavr::milkyway::MilkyWay { dir: [1.0, 0.0], offset: 0.0, core: 0.0, strength })
+}
+
+fn mean_luma(px: &[u8], size: (u32, u32), rows: std::ops::Range<u32>) -> f32 {
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for y in rows {
+        for x in 0..size.0 {
+            let i = ((y * size.0 + x) * 4) as usize;
+            sum += luma(&px[i..i + 4]) as f32;
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+#[test]
+fn a_satellite_is_a_small_point_of_light_in_both_formats_and_leaves_the_land_alone() {
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (1280u32, 720u32);
+        let base = realistic(Horizon::Forest);
+        let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+        let without = shot(&base);
+        let with = shot(&SceneParams { satellite: a_satellite(0.1, 0.6, 1.0), ..base });
+        let changed = without
+            .chunks_exact(4)
+            .zip(with.chunks_exact(4))
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+            .count();
+        assert!((4..=200).contains(&changed), "{format:?}: {changed} pixels changed visibly");
+        assert!(
+            without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) + 2 >= luma(a)),
+            "{format:?}: a satellite darkened something"
+        );
+        assert!(land_rows(&without, size) == land_rows(&with, size), "{format:?}: it reaches the land");
+        let dark = shot(&SceneParams { satellite: a_satellite(0.1, 0.6, 0.0), ..base });
+        assert!(dark == without, "{format:?}: an unlit satellite drew something");
+    }
+}
+
+#[test]
+fn a_satellite_sits_where_the_sky_puts_it_goes_behind_the_land_and_efficient_draws_none() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { satellite: a_satellite(0.2, 0.6, 1.0), ..base }, size);
+    let at = changed_centre(&without, &with, size.0).expect("a point");
+    assert!((at - 448.0).abs() < 2.5, "centre {at}, expected about 448");
+    for hz in [Horizon::Pines, Horizon::Forest, Horizon::Lake] {
+        let base = realistic(hz);
+        let none = scene(&gpu, &mut renderer, &base, size);
+        let low = scene(&gpu, &mut renderer, &SceneParams { satellite: a_satellite(-0.2, 0.02, 1.0), ..base }, size);
+        assert!(none == low, "{hz:?}: a satellite shows through the land");
+    }
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Pines) };
+    let still = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { satellite: a_satellite(0.2, 0.6, 1.0), ..efficient }, size);
+    assert!(still == with, "the Efficient look drew a satellite");
+}
+
+#[test]
+fn the_milky_way_is_a_faint_band_in_both_formats_that_never_darkens_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (640u32, 360u32);
+        let base = realistic(Horizon::Pines);
+        let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+        let without = shot(&base);
+        let with = shot(&SceneParams { milky_way: a_milky_way(1.0), ..base });
+        assert!(
+            without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) + 1 >= luma(a)),
+            "{format:?}: the Milky Way darkened something"
+        );
+        // It runs along sky y = 0.62, which is row 137: bright there, far
+        // fainter at the top of the screen, and nothing on the ground.
+        let lift = |rows: std::ops::Range<u32>| mean_luma(&with, size, rows.clone()) - mean_luma(&without, size, rows);
+        let (on_band, off_band) = (lift(130..145), lift(10..25));
+        assert!(on_band > 2.0, "{format:?}: only {on_band} brighter on the band");
+        assert!(on_band > 3.0 * off_band.max(0.2), "{format:?}: {on_band} on the band, {off_band} off it");
+        assert!(on_band < 40.0, "{format:?}: {on_band} is not faint");
+        // The ground is untouched on every horizon (the lake's water too).
+        let ground = |px: &[u8]| px[(size.1 * 85 / 100 * size.0 * 4) as usize..].to_vec();
+        for hz in [Horizon::Pines, Horizon::Forest, Horizon::Lake] {
+            let base = realistic(hz);
+            let (a, b) = (shot(&base), shot(&SceneParams { milky_way: a_milky_way(1.0), ..base }));
+            assert!(ground(&a) == ground(&b), "{format:?}, {hz:?}: it reaches the ground");
+        }
+        // Its strength scales it, and none at all is no change.
+        let faint = shot(&SceneParams { milky_way: a_milky_way(0.2), ..base });
+        let faint_lift = mean_luma(&faint, size, 130..145) - mean_luma(&without, size, 130..145);
+        assert!(faint_lift > 0.0 && faint_lift < 0.6 * on_band, "{format:?}: {faint_lift} against {on_band}");
+        assert!(shot(&SceneParams { milky_way: a_milky_way(0.0), ..base }) == without, "{format:?}: strength 0 drew");
+    }
+}
+
+#[test]
+fn the_efficient_look_draws_no_milky_way() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Pines) };
+    let still = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { milky_way: a_milky_way(1.0), ..efficient }, size);
+    assert!(still == with, "the Efficient look drew a Milky Way");
+}
+
+#[test]
+fn the_milky_ways_stars_glide_as_the_sky_drifts_and_do_not_hop() {
+    let Some(gpu) = gpu() else { return };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+    let size = (640u32, 360u32);
+    let texel = 1.0 / size.1 as f32;
+    // (The sky's own stars off: they move too, and the screen blend scales
+    // what the band adds by what is already there.)
+    let base = SceneParams { star_density: 0.0, ..realistic(Horizon::Pines) };
+    let mut shot = |camera_x: f32, milky: bool| {
+        let p = SceneParams {
+            camera: [camera_x, 0.0],
+            milky_way: if milky { a_milky_way(1.0) } else { None },
+            ..base
+        };
+        render_target(&gpu, &mut renderer, &p, format, size, size, 1.0)
+    };
+    // What the Milky Way alone adds, at the camera's place and a quarter of
+    // a texel on: a star that hopped would change by its whole brightness at
+    // two texels, where one that glides changes by a fraction of it.
+    let added = |at: f32, shot: &mut dyn FnMut(f32, bool) -> Vec<u8>| -> Vec<i32> {
+        let (with, without) = (shot(at, true), shot(at, false));
+        with.iter().zip(&without).map(|(a, b)| i32::from(*a) - i32::from(*b)).collect()
+    };
+    // (Starting a little off the texel grid: from exactly on it, a quarter of
+    // a texel never takes any texel across a boundary, and a hop would not show.)
+    let (first, second) = (added(0.4 * texel, &mut shot), added(0.65 * texel, &mut shot));
+    let biggest = first.iter().zip(&second).map(|(a, b)| (a - b).abs()).max().unwrap();
+    assert!(biggest <= 12, "a star changed by {biggest} levels in a quarter-texel drift");
+    // (And there are stars in it to move: some texels are well above the glow.)
+    assert!(first.iter().filter(|&&d| d >= 8).count() > 20, "no stars to test");
 }

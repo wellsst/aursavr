@@ -31,6 +31,8 @@
 //! - `AURSAVR_OWL=1` puts an owl in the sky; `AURSAVR_DEER=1` or
 //!   `AURSAVR_FOX=1` stands one on the near ground (at `AURSAVR_VISITOR_X`, a
 //!   fraction of the width from the middle).
+//! - `AURSAVR_MILKYWAY=1` lays the Milky Way across the sky and
+//!   `AURSAVR_SATELLITE=<glow>` (0.65 is steady) puts a satellite in it.
 //! - `AURSAVR_PLANETS=1` puts the two planets among the stars (clear of the
 //!   moon if there is one).
 //! - `AURSAVR_LOON=<y>[,<sunk>]` floats a loon on the lake's water (waterline
@@ -188,6 +190,11 @@ fn main() {
         std::env::var("AURSAVR_LOON_X").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
     // AURSAVR_PLANETS=1 puts the two planets among the stars.
     let forced_planets = std::env::var("AURSAVR_PLANETS").as_deref() == Ok("1");
+    // AURSAVR_MILKYWAY=1 lays the Milky Way across the sky (dimmed by the
+    // moon if AURSAVR_MOON hangs one); AURSAVR_SATELLITE=<glow> (0.65 is
+    // steady) puts a satellite at (0.15, 0.6) in the sky.
+    let forced_milky_way = std::env::var("AURSAVR_MILKYWAY").as_deref() == Ok("1");
+    let forced_satellite = std::env::var("AURSAVR_SATELLITE").ok().and_then(|v| v.parse::<f32>().ok());
     let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
     let forced_meteor = (std::env::var("AURSAVR_METEOR").as_deref() == Ok("1")).then_some(
         aursavr::meteor::Meteor {
@@ -255,6 +262,8 @@ fn main() {
             visitor: None,
             loon: None,
             planets: None,
+            satellite: None,
+            milky_way: None,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         aursavr::scene::add_moon(&mut params, true, moon);
@@ -299,6 +308,12 @@ fn main() {
         }
         if forced_planets {
             aursavr::scene::add_planets(&mut params, true);
+        }
+        if forced_milky_way {
+            aursavr::scene::add_milky_way(&mut params, true);
+        }
+        if let Some(glow) = forced_satellite {
+            params.satellite = Some(aursavr::satellite::Satellite { place: [0.15, 0.6], glow });
         }
         if forced_flock {
             params.flock = Some(aursavr::wildlife::Flock {

@@ -34,7 +34,7 @@ const COLUMN_ROWS: u32 = 8;
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (752 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (800 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -89,10 +89,20 @@ struct Uniforms {
     /// Each planet's x, y, brightness and kind (1 to 4; 0 for none).
     planet_a: [f32; 4],
     planet_b: [f32; 4],
+    /// The satellite, drawn as a third planet: x, y, glow and kind 5 (0 for
+    /// none).
+    planet_c: [f32; 4],
+    /// The Milky Way: its direction (x, y), offset and strength (0 for none),
+    /// then where along it is brightest.
+    milky_a: [f32; 4],
+    milky_b: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
     bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
 }
+
+/// The satellite's kind in the planet quads' shader (the planets are 1 to 4).
+const SATELLITE_KIND: f32 = 5.0;
 
 fn planet_uniform(p: crate::planets::Planet) -> [f32; 4] {
     [p.place[0], p.place[1], p.brightness, p.kind.id()]
@@ -109,6 +119,8 @@ impl Uniforms {
         let visitor = p.visitor.filter(|_| real);
         // (Only a lake has water for it.)
         let planets = p.planets.filter(|_| real);
+        let satellite = p.satellite.filter(|s| real && s.glow > 0.0);
+        let milky = p.milky_way.filter(|m| real && m.strength > 0.0);
         let loon = p.loon.filter(|_| real && p.horizon == Horizon::Lake);
         Uniforms {
             palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
@@ -181,6 +193,9 @@ impl Uniforms {
             loon_more: loon.map_or([0.0; 4], |l| [l.sunk, l.ring_x, l.ring, 0.0]),
             planet_a: planets.map_or([0.0; 4], |ps| planet_uniform(ps[0])),
             planet_b: planets.map_or([0.0; 4], |ps| planet_uniform(ps[1])),
+            planet_c: satellite.map_or([0.0; 4], |s| [s.place[0], s.place[1], s.glow, SATELLITE_KIND]),
+            milky_a: milky.map_or([0.0; 4], |m| [m.dir[0], m.dir[1], m.offset, m.strength]),
+            milky_b: milky.map_or([0.0; 4], |m| [m.core, 0.0, 0.0, 0.0]),
             flock_more: flock.map_or([0.0; 4], |f| {
                 [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, f32::from(f.owl), 0.0]
             }),
@@ -223,6 +238,7 @@ pub struct Renderer {
     meteor_pipeline: wgpu::RenderPipeline,
     moon_pipeline: wgpu::RenderPipeline,
     planet_pipeline: wgpu::RenderPipeline,
+    milky_pipeline: wgpu::RenderPipeline,
     /// Draws the firework bursts over it too.
     burst_pipeline: wgpu::RenderPipeline,
     /// Draws the falling snow in front of everything.
@@ -434,6 +450,19 @@ impl Renderer {
             Some(over),
             "moon pipeline",
         );
+        // The Milky Way is laid over the sky in the reduced-resolution
+        // texture, as light, so the land covers it and it costs by the sky's
+        // pixels, not the screen's.
+        let milky_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &aurora_layout,
+            "vs_fullscreen",
+            "fs_milky",
+            OFFSCREEN_FORMAT,
+            Some(screen),
+            "milky way pipeline",
+        );
         let planet_entry = if srgb { "fs_planet_srgb" } else { "fs_planet" };
         let planet_pipeline = fullscreen_pipeline(
             device,
@@ -529,6 +558,7 @@ impl Renderer {
             meteor_pipeline,
             moon_pipeline,
             planet_pipeline,
+            milky_pipeline,
             burst_pipeline,
             flake_pipeline,
             firefly_pipeline,
@@ -610,6 +640,24 @@ impl Renderer {
             pass.set_bind_group(0, &offscreen.aurora_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        if uniforms.milky_a[3] > 0.0 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("milky way pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &offscreen.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.milky_pipeline);
+            pass.set_bind_group(0, &offscreen.aurora_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("upscale and land pass"),
@@ -632,9 +680,11 @@ impl Renderer {
             pass.draw(0..6, 0..1);
             pass.set_pipeline(&self.land_blit_pipeline);
             pass.draw(0..6 * LAND_STRIPS, 0..1);
-            if uniforms.planet_a[3] > 0.0 {
+            if uniforms.planet_a[3] > 0.0 || uniforms.planet_c[3] > 0.0 {
+                // Two planets and the satellite, a quad each (an absent one
+                // has no size).
                 pass.set_pipeline(&self.planet_pipeline);
-                pass.draw(0..12, 0..1);
+                pass.draw(0..18, 0..1);
             }
             if uniforms.moon_place[2] > 0.0 {
                 pass.set_pipeline(&self.moon_pipeline);
@@ -842,9 +892,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_752_bytes() {
+    fn uniform_block_is_800_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 752);
+        assert_eq!(size, 800);
         assert_eq!(size % 16, 0);
     }
 }

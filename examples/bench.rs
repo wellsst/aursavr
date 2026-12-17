@@ -121,6 +121,10 @@ fn main() {
     let forced = std::env::var("AURSAVR_SCENE").ok();
     // AURSAVR_PLANETS=1 puts the two planets among the stars.
     let planets = std::env::var("AURSAVR_PLANETS").as_deref() == Ok("1");
+    // AURSAVR_MILKYWAY=1 lays the Milky Way across the sky and
+    // AURSAVR_SATELLITE=1 holds a satellite in it.
+    let milky_way = std::env::var("AURSAVR_MILKYWAY").as_deref() == Ok("1");
+    let satellite = std::env::var("AURSAVR_SATELLITE").as_deref() == Ok("1");
     let interval = Duration::from_secs(1) / fps.max(1);
     let start = Instant::now();
     let mut next = start;
@@ -134,6 +138,12 @@ fn main() {
             aursavr::scene::add_moon(&mut params, cfg.moon, moon);
             if planets {
                 aursavr::scene::add_planets(&mut params, true);
+            }
+            if milky_way {
+                aursavr::scene::add_milky_way(&mut params, true);
+            }
+            if satellite {
+                params.satellite = Some(aursavr::satellite::Satellite { place: [0.15, 0.6], glow: 0.65 });
             }
             aursavr::scene::add_wildlife(&mut params, cfg.wildlife, date, t);
             // As in the dump: only geese (by date) come out on their own.

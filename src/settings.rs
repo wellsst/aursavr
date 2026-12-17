@@ -371,6 +371,8 @@ impl SettingsView {
         decorate(&mut params, cfg.occasions, calendar::today(), wall);
         crate::scene::add_moon(&mut params, cfg.moon, calendar::today_moon());
         crate::scene::add_planets(&mut params, cfg.planets);
+        crate::scene::add_milky_way(&mut params, cfg.milky_way);
+        crate::scene::add_satellites(&mut params, cfg.satellites, wall);
         crate::scene::add_wildlife(&mut params, cfg.wildlife, calendar::today(), wall);
         params
     }
@@ -680,6 +682,20 @@ fn look_rows(ui: &mut egui::Ui, cfg: &mut Config, custom: &mut [[u8; 3]; 3]) {
         cfg.realism == Realism::Realistic,
         Some("Two planets among the stars: steady points of light, brighter than the stars and a little coloured. They stay where they are in the sky and drift with the stars. They are for the look of it, not an astronomer's chart. It does not depend on Occasions."),
         |ui| ui.checkbox(&mut cfg.planets, "On"),
+    );
+    row(
+        ui,
+        if cfg.realism == Realism::Realistic { "Satellites" } else { "Satellites (Realistic only)" },
+        cfg.realism == Realism::Realistic,
+        Some("A satellite now and then: a small steady point of light that crosses the sky in about a minute, sometimes fading into the Earth's shadow, sometimes flaring briefly. It does not depend on Occasions."),
+        |ui| ui.checkbox(&mut cfg.satellites, "On"),
+    );
+    row(
+        ui,
+        if cfg.realism == Realism::Realistic { "Milky Way" } else { "Milky Way (Realistic only)" },
+        cfg.realism == Realism::Realistic,
+        Some("A faint band of stars and dust across the sky, tilted differently on each screen. It is dimmed by the moon (nearly gone at full moon, clearest at new moon). It does not depend on Occasions."),
+        |ui| ui.checkbox(&mut cfg.milky_way, "On"),
     );
     row(
         ui,

@@ -76,6 +76,9 @@ struct Uniforms {
     loon_more: vec4<f32>,     // how far under it is, a ring's x and age (over 1 for none)
     planet_a: vec4<f32>,      // x (a fraction of the width), y, brightness, kind (1 to 4; 0 for none)
     planet_b: vec4<f32>,      // the same for the second planet
+    planet_c: vec4<f32>,      // the satellite: x, y, glow, kind 5 (0 for none)
+    milky_a: vec4<f32>,       // the Milky Way: direction x and y, offset, strength (0 for none)
+    milky_b: vec4<f32>,       // where along it is brightest, then zeros
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -1918,7 +1921,13 @@ struct PlanetOut {
 };
 
 fn planet_data(which: u32) -> vec4<f32> {
-    return select(u.planet_a, u.planet_b, which == 1u);
+    if (which == 0u) {
+        return u.planet_a;
+    }
+    if (which == 1u) {
+        return u.planet_b;
+    }
+    return u.planet_c;   // the satellite, drawn as one more point
 }
 
 @vertex
@@ -1947,7 +1956,10 @@ fn planet_tint(kind: f32) -> vec3<f32> {
     if (kind < 3.5) {
         return vec3<f32>(1.0, 0.58, 0.40);   // Mars: rust
     }
-    return vec3<f32>(0.96, 0.88, 0.66);      // Saturn: pale gold
+    if (kind < 4.5) {
+        return vec3<f32>(0.96, 0.88, 0.66);  // Saturn: pale gold
+    }
+    return vec3<f32>(0.95, 0.97, 1.0);       // a satellite: steady cool white
 }
 
 fn planet_light(in: PlanetOut) -> vec3<f32> {
@@ -1960,10 +1972,13 @@ fn planet_light(in: PlanetOut) -> vec3<f32> {
     let data = planet_data(in.which);
     // Its distance from the middle, in target pixels.
     let d = length(p - sky_to_screen(data.xy)) / u.target_px;
-    let core = exp(-d * d / (2.0 * 1.3 * 1.3));
+    // (A satellite is a little smaller and has hardly any glow.)
+    let small = data.w > 4.5;
+    let sigma = select(1.3, 1.0, small);
+    let core = exp(-d * d / (2.0 * sigma * sigma));
     // (A faint, tight glow: the encoding stretches small light, so a long tail
     // would show as a disc.)
-    let halo = 0.02 * exp(-d * d / (2.0 * 3.5 * 3.5));
+    let halo = select(0.02, 0.006, small) * exp(-d * d / (2.0 * 3.5 * 3.5));
     return encode(planet_tint(data.w) * (0.8 * data.z * (core + halo)));
 }
 
@@ -1975,6 +1990,65 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_planet_srgb(in: PlanetOut) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(planet_light(in), vec3<f32>(2.2)), 1.0);
+}
+
+// ---- the Milky Way -----------------------------------------------------
+//
+// A broad, faint band laid over the sky in the reduced-resolution texture
+// (after the aurora, before the land covers it), as light: a soft tilted
+// ridge, brighter along one stretch, mottled by noise with a darker dust lane
+// down its middle and a sprinkle of faint stars in it. It lives in the sky's
+// own coordinates, so it drifts with the stars, and u.milky_a.w (its strength)
+// carries the moon's dimming.
+
+// (The output gamma stretches a faint tail: this looks about twice as wide.)
+const MILKY_WIDTH: f32 = 0.12;
+
+@fragment
+fn fs_milky(in: VsOut) -> @location(0) vec4<f32> {
+    let p = screen_pos(in.uv);
+    let sky = sky_pos(p);
+    let s = sky - vec2<f32>(0.0, 0.62);
+    let dir = u.milky_a.xy;
+    let across = dot(s, vec2<f32>(-dir.y, dir.x)) - u.milky_a.z;
+    let along = dot(s, dir) - u.milky_b.x;
+    // Outside the band there is nothing to work out.
+    let band = exp(-across * across / (2.0 * MILKY_WIDTH * MILKY_WIDTH));
+    // Dim toward the horizon, where the haze is.
+    let high = smoothstep(0.08, 0.5, p.y);
+    if (band * high < 0.004) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let core = 0.45 + 0.55 * exp(-along * along / (2.0 * 0.45 * 0.45));
+    // Clouds of light and a thin dark lane that wanders down the middle.
+    let cloud = fbm(s * 5.0 + vec2<f32>(3.1, 7.7), 3, 61u);
+    let lane_at = 0.025 * (fbm(vec2<f32>(along * 3.0, 0.5), 2, 67u) - 0.5) * 4.0;
+    let lane = 1.0 - 0.5 * exp(-(across - lane_at) * (across - lane_at) / (2.0 * 0.03 * 0.03));
+    let density = band * high * core * lane * (0.25 + 1.1 * cloud);
+    var light = mix(vec3<f32>(0.55, 0.62, 0.85), vec3<f32>(0.95, 0.85, 0.72), core * core) * (0.0026 * density);
+    // Faint stars, like the sky's own: a soft point at a jittered place in a
+    // cell of the sky (4 texels across, the point at least a texel inside
+    // it), so one drifting across a texel boundary fades from one texel to
+    // the next and does not hop.
+    // Whether a cell has one is decided once, at the cell's centre (a gate
+    // that varied across the cell would cut a star off as the sky drifted).
+    let q = sky * (u.res.y / 4.0);
+    let cell = vec2<i32>(floor(q));
+    let centre = (vec2<f32>(cell) + 0.5) * (4.0 / u.res.y) - vec2<f32>(0.0, 0.62);
+    let across_c = dot(centre, vec2<f32>(-dir.y, dir.x)) - u.milky_a.z;
+    let along_c = dot(centre, dir) - u.milky_b.x;
+    let crowd = exp(-across_c * across_c / (2.0 * MILKY_WIDTH * MILKY_WIDTH))
+        * smoothstep(0.08, 0.5, centre.y + 0.62)
+        * (0.45 + 0.55 * exp(-along_c * along_c / (2.0 * 0.45 * 0.45)));
+    if (crowd > 0.02 && hash2(cell, 71u) < 1.4 * crowd) {
+        let jitter = vec2<f32>(hash2(cell, 75u), hash2(cell, 77u)) * 0.5 + 0.25;
+        let offs = (fract(q) - jitter) * 4.0;   // in texels
+        let shine = exp(-dot(offs, offs) / 0.6) * (0.0035 + 0.006 * hash2(cell, 73u));
+        light += vec3<f32>(0.9, 0.92, 1.0) * shine;
+    }
+    // The same dither as the sky's, so the broad faint glow does not band.
+    let dither = (hash2(vec2<i32>(in.pos.xy), 9001u) - 0.5) / 255.0;
+    return vec4<f32>(max(encode(light * u.milky_a.w) + dither, vec3<f32>(0.0)), 1.0);
 }
 
 // ---- geese -----------------------------------------------------------

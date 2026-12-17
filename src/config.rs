@@ -37,6 +37,10 @@ pub struct Config {
     pub moon: bool,
     /// Whether two planets shine among the stars; Efficient ignores it.
     pub planets: bool,
+    /// Whether a satellite crosses the sky now and then; Efficient ignores it.
+    pub satellites: bool,
+    /// Whether a faint Milky Way crosses the sky; Efficient ignores it.
+    pub milky_way: bool,
     /// Whether animals pass now and then (geese in season, an owl, a fox or a
     /// deer, a loon on a lake in summer); Efficient ignores it.
     pub wildlife: bool,
@@ -67,6 +71,8 @@ impl Default for Config {
             occasions: Occasions::Auto,
             moon: true,
             planets: true,
+            satellites: true,
+            milky_way: true,
             wildlife: true,
             speed: 1.0,
             intensity: 1.0,
@@ -180,6 +186,8 @@ impl Config {
             occasions,
             moon,
             planets,
+            satellites,
+            milky_way,
             wildlife,
             speed,
             intensity,
@@ -296,6 +304,8 @@ mod tests {
             occasions: Occasions::Off,
             moon: false,
             planets: false,
+            satellites: false,
+            milky_way: false,
             wildlife: false,
             speed: 2.0,
             intensity: 0.75,
@@ -717,6 +727,23 @@ mod tests {
         // An older file without the key still gets the moon.
         std::fs::write(&path, "brightness = 1.0\n").unwrap();
         assert!(Config::load_from(&path).moon);
+    }
+
+    #[test]
+    fn satellites_and_the_milky_way_are_on_by_default_and_round_trip_off() {
+        assert!(Config::default().satellites && Config::default().milky_way);
+        let s = Scratch::new("sky-extras");
+        let path = s.file("config.toml");
+        Config { satellites: false, ..Config::default() }.save_to(&path).unwrap();
+        let loaded = Config::load_from(&path);
+        assert!(!loaded.satellites && loaded.milky_way);
+        Config { milky_way: false, ..Config::default() }.save_to(&path).unwrap();
+        let loaded = Config::load_from(&path);
+        assert!(loaded.satellites && !loaded.milky_way);
+        // An older file without the keys still gets both.
+        std::fs::write(&path, "brightness = 1.0\n").unwrap();
+        let loaded = Config::load_from(&path);
+        assert!(loaded.satellites && loaded.milky_way);
     }
 
     #[test]

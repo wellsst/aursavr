@@ -8,12 +8,14 @@ pub mod install;
 pub mod install_ui;
 pub mod log;
 pub mod meteor;
+pub mod milkyway;
 pub mod moon;
 pub mod planets;
 pub mod power;
 #[cfg(windows)]
 pub mod preview;
 pub mod render;
+pub mod satellite;
 #[cfg(windows)]
 pub mod saver;
 pub mod scene;

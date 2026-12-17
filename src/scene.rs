@@ -4,7 +4,9 @@ use crate::calendar::{occasion, Date};
 use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
 use crate::moon::{moon, Moon};
+use crate::milkyway::{milky_way, MilkyWay};
 use crate::planets::{planets, Planet, PLANETS};
+use crate::satellite::{satellite, Satellite};
 use crate::wildlife::{flock, loon, owl, visitor, Flock, Loon, Visitor};
 use crate::snow::{loop_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
@@ -187,6 +189,10 @@ pub struct SceneParams {
     pub loon: Option<Loon>,
     /// The planets among the stars, if they are out.
     pub planets: Option<[Planet; PLANETS]>,
+    /// The satellite crossing the sky, if there is one.
+    pub satellite: Option<Satellite>,
+    /// The Milky Way, if it is out.
+    pub milky_way: Option<MilkyWay>,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -279,6 +285,8 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         visitor: None,
         loon: None,
         planets: None,
+        satellite: None,
+        milky_way: None,
     }
 }
 
@@ -321,6 +329,28 @@ pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
 pub fn add_planets(p: &mut SceneParams, on: bool) {
     p.planets = match (on, p.realism) {
         (true, Realism::Realistic) => Some(planets(p.seed, Some(crate::moon::place(p.seed)))),
+        _ => None,
+    };
+}
+
+/// Satellite passes an hour.
+const SATELLITES_PER_HOUR: f32 = 4.0;
+
+/// Let a satellite cross the sky at wall-clock time `t` when `on` (now and
+/// then; see [`satellite`]). Only the Realistic look draws it, and it is no
+/// occasion.
+pub fn add_satellites(p: &mut SceneParams, on: bool, t: f32) {
+    p.satellite = match (on, p.realism) {
+        (true, Realism::Realistic) => satellite(t, SATELLITES_PER_HOUR, p.seed),
+        _ => None,
+    };
+}
+
+/// Lay the Milky Way across the sky when `on`, after the moon, whose phase
+/// dims it. Only the Realistic look draws it.
+pub fn add_milky_way(p: &mut SceneParams, on: bool) {
+    p.milky_way = match (on, p.realism) {
+        (true, Realism::Realistic) => Some(milky_way(p.seed, p.moon.map(|m| m.phase))),
         _ => None,
     };
 }
@@ -403,6 +433,40 @@ mod tests {
         assert!(!seen(true, april, Realism::Efficient, auto), "Efficient draws none");
         // It is no occasion: occasions off does not take it away.
         assert!(seen(true, april, real, Occasions::Off));
+    }
+
+    #[test]
+    fn satellites_cross_when_on_and_realistic_and_only_sometimes() {
+        let with = |on, realism, t: f32| {
+            let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 5);
+            add_satellites(&mut p, on, t);
+            p.satellite
+        };
+        let real = Realism::Realistic;
+        let times: Vec<f32> = (0..2000).map(|i| i as f32 * 7.0).collect();
+        let seen = times.iter().filter(|&&t| with(true, real, t).is_some()).count();
+        // 4 passes an hour of about 75 s each: about 8% of the time.
+        assert!((60..=300).contains(&seen), "{seen} of 2000 moments");
+        assert!(times.iter().all(|&t| with(false, real, t).is_none()), "switched off");
+        assert!(times.iter().all(|&t| with(true, Realism::Efficient, t).is_none()), "Efficient draws none");
+    }
+
+    #[test]
+    fn the_milky_way_shows_when_on_and_realistic_and_the_moon_dims_it() {
+        let with = |on, realism, phase: Option<f32>| {
+            let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 3);
+            add_moon(&mut p, true, phase);
+            add_milky_way(&mut p, on);
+            p.milky_way
+        };
+        let real = Realism::Realistic;
+        let new = with(true, real, Some(0.0)).expect("a Milky Way");
+        let full = with(true, real, Some(0.5)).expect("a Milky Way");
+        assert!(full.strength < new.strength * 0.3, "{} against {}", full.strength, new.strength);
+        assert_eq!((full.dir, full.offset, full.core), (new.dir, new.offset, new.core), "it must not move");
+        assert_eq!(with(true, real, None).map(|m| m.strength), Some(1.0), "no moon: full strength");
+        assert!(with(false, real, Some(0.0)).is_none(), "switched off");
+        assert!(with(true, Realism::Efficient, Some(0.0)).is_none(), "Efficient draws none");
     }
 
     #[test]

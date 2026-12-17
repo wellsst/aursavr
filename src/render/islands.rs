@@ -255,6 +255,8 @@ mod tests {
             visitor: None,
             loon: None,
             planets: None,
+            satellite: None,
+            milky_way: None,
         }
     }
 

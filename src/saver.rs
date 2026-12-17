@@ -521,6 +521,8 @@ impl SaverApp {
         decorate(&mut params, cfg.occasions, calendar::today(), t);
         crate::scene::add_moon(&mut params, cfg.moon, calendar::today_moon());
         crate::scene::add_planets(&mut params, cfg.planets);
+        crate::scene::add_milky_way(&mut params, cfg.milky_way);
+        crate::scene::add_satellites(&mut params, cfg.satellites, t);
         crate::scene::add_wildlife(&mut params, cfg.wildlife, calendar::today(), t);
         let mut encoder = shared
             .device
