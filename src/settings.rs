@@ -665,6 +665,13 @@ fn look_rows(ui: &mut egui::Ui, cfg: &mut Config, custom: &mut [[u8; 3]; 3]) {
                 .response
         },
     );
+    row(
+        ui,
+        if cfg.realism == Realism::Realistic { "Moon" } else { "Moon (Realistic only)" },
+        cfg.realism == Realism::Realistic,
+        Some("The moon, at the phase it really has tonight. It hangs in the sky and drifts with the stars. It does not depend on Occasions."),
+        |ui| ui.checkbox(&mut cfg.moon, "On"),
+    );
 }
 
 fn motion_rows(ui: &mut egui::Ui, cfg: &mut Config) {
