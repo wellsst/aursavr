@@ -5,6 +5,8 @@
 //! Usage: cargo run --example embed -- <output dir>
 
 use aursavr::config::{Config, PaletteChoice};
+use aursavr::install::{Installer, Registry};
+use aursavr::install_ui::InstallPanel;
 use aursavr::scene::Horizon;
 use aursavr::settings::SettingsView;
 use eframe::egui;
@@ -12,6 +14,31 @@ use eframe::egui_wgpu;
 use std::path::PathBuf;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Stands in for the registry, so the example changes nothing on the machine.
+#[derive(Default)]
+struct Memory(std::cell::RefCell<std::collections::BTreeMap<String, String>>);
+
+impl Registry for Memory {
+    fn get(&self, name: &str) -> Option<String> {
+        self.0.borrow().get(name).cloned()
+    }
+    fn set(&self, name: &str, value: &str) -> std::io::Result<()> {
+        self.0.borrow_mut().insert(name.into(), value.into());
+        Ok(())
+    }
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.0.borrow_mut().remove(name);
+        Ok(())
+    }
+}
+
+/// A banner that installs into a scratch folder.
+fn banner(name: &str) -> InstallPanel {
+    let dir = std::env::temp_dir().join(format!("aursavr-embed-{}-{name}", std::process::id()));
+    let source = std::env::current_exe().expect("own path");
+    InstallPanel::new(Installer::new(dir, source, Box::<Memory>::default())).without_warm_up()
+}
 
 /// One window state to render.
 struct Scenario {
@@ -37,6 +64,26 @@ fn scenarios() -> Vec<Scenario> {
     let _ = failed.state.save(&std::env::temp_dir().join("\0bad").join("x"));
     vec![
         Scenario { name: "default", size: (900, 560), view: SettingsView::new(Config::default()) },
+        Scenario {
+            name: "install_offered",
+            size: (900, 560),
+            view: SettingsView::new(Config::default()).with_installer(banner("offered")),
+        },
+        Scenario {
+            name: "install_done",
+            size: (420, 520),
+            view: {
+                let mut panel = banner("done");
+                panel.set_up();
+                SettingsView::new(Config::default()).with_installer(panel)
+            },
+        },
+        Scenario {
+            name: "licences",
+            size: (900, 560),
+            view: SettingsView::new(Config::default())
+                .with_installer(banner("licences").with_licences_open()),
+        },
         Scenario { name: "unsaved_disabled", size: (900, 560), view: dirty },
         Scenario { name: "custom_palette", size: (900, 560), view: failed },
         Scenario { name: "narrow", size: (440, 760), view: SettingsView::new(custom) },
@@ -68,7 +115,7 @@ fn main() {
 
     let mut egui_renderer =
         egui_wgpu::Renderer::new(&device, FORMAT, egui_wgpu::RendererOptions::default());
-    SettingsView::install(&device, &queue, FORMAT, &mut egui_renderer.callback_resources);
+    SettingsView::install_preview(&device, &queue, FORMAT, &mut egui_renderer.callback_resources);
 
     for Scenario { name, size: (w, h), mut view } in scenarios() {
         let ctx = egui::Context::default();

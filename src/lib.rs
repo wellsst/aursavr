@@ -4,6 +4,8 @@ pub mod cli;
 pub mod config;
 pub mod fireworks;
 pub mod frame;
+pub mod install;
+pub mod install_ui;
 pub mod log;
 pub mod meteor;
 pub mod power;

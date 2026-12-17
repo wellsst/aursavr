@@ -12,6 +12,7 @@
 
 use crate::config::{Config, PaletteChoice};
 use crate::frame::is_supported_format;
+use crate::install_ui::{Action, InstallPanel};
 use crate::render::Renderer;
 use crate::calendar;
 use crate::scene::{
@@ -21,6 +22,8 @@ use crate::scene::{
 use eframe::egui;
 use eframe::egui_wgpu;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Seed for the settings preview's scene.
@@ -191,6 +194,10 @@ pub struct SettingsView {
     anim_time: f32,
     start: Instant,
     last: Instant,
+    /// The install banner; none unless the window was given one.
+    installer: Option<InstallPanel>,
+    /// False while the preview's shader is still being built.
+    preview_ready: Arc<AtomicBool>,
 }
 
 impl SettingsView {
@@ -208,6 +215,8 @@ impl SettingsView {
             anim_time: 0.0,
             start: now,
             last: now,
+            installer: None,
+            preview_ready: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -224,10 +233,27 @@ impl SettingsView {
         self
     }
 
+    /// Adds the banner that installs this program as the screensaver.
+    pub fn with_installer(mut self, installer: InstallPanel) -> Self {
+        self.installer = Some(installer);
+        self
+    }
+
+    /// Saves any unsaved settings, then installs: the screensaver should look
+    /// like what this window shows. A failed save installs nothing.
+    pub fn set_as_screensaver(&mut self) {
+        if self.state.dirty && self.state.save(&self.save_path).is_err() {
+            return;
+        }
+        if let Some(installer) = &mut self.installer {
+            installer.set_up();
+        }
+    }
+
     /// Puts the preview's GPU resources into egui-wgpu's callback resources.
     /// Must be called once, with egui's device, queue and target format,
     /// before the first [`Self::ui`] frame is painted.
-    pub fn install(
+    pub fn install_preview(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
@@ -241,9 +267,23 @@ impl SettingsView {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> bool {
         let mut close = false;
         egui::Panel::bottom("actions").show(ui, |ui| close = self.actions(ui));
+        let mut action = None;
+        if let Some(installer) = &mut self.installer {
+            egui::Panel::top("install").show(ui, |ui| action = installer.ui(ui));
+        }
+        match action {
+            Some(Action::SetUp) => self.set_as_screensaver(),
+            Some(Action::Remove) => {
+                if let Some(installer) = &mut self.installer {
+                    installer.remove();
+                }
+            }
+            None => {}
+        }
 
         let wide = ui.available_width() >= WIDE_MIN;
         let params = self.frame_params();
+        let ready = self.preview_ready.load(Ordering::Relaxed);
         let scale = self.state.cfg.clamped().resolution_scale;
         if wide {
             egui::Panel::right("controls")
@@ -252,13 +292,13 @@ impl SettingsView {
                 .show(ui, |ui| self.controls(ui));
             egui::CentralPanel::default_margins().show(ui, |ui| {
                 let max_h = ui.available_height();
-                preview(ui, params, scale, max_h, true);
+                preview(ui, params, scale, max_h, true, ready);
             });
         } else {
             let max_h = ui.ctx().content_rect().height() * 0.4;
             egui::Panel::top("preview")
                 .resizable(false)
-                .show(ui, |ui| preview(ui, params, scale, max_h, false));
+                .show(ui, |ui| preview(ui, params, scale, max_h, false, ready));
             egui::CentralPanel::default_margins().show(ui, |ui| self.controls(ui));
         }
         close
@@ -335,8 +375,16 @@ impl SettingsView {
 
 /// Reserves a 16:9 area (at most `max_h` high, `PREVIEW_MAX_WIDTH` wide) and
 /// queues the aurora paint callback for it. `centre_v` also centres it
-/// vertically in the space left.
-fn preview(ui: &mut egui::Ui, params: SceneParams, scale: f32, max_h: f32, centre_v: bool) {
+/// vertically in the space left. Until the shader is built (`ready` false) it
+/// says so instead.
+fn preview(
+    ui: &mut egui::Ui,
+    params: SceneParams,
+    scale: f32,
+    max_h: f32,
+    centre_v: bool,
+    ready: bool,
+) {
     let avail = ui.available_size();
     let mut w = avail.x.min(PREVIEW_MAX_WIDTH);
     if w * 9.0 / 16.0 > max_h {
@@ -346,6 +394,16 @@ fn preview(ui: &mut egui::Ui, params: SceneParams, scale: f32, max_h: f32, centr
     let outer_h = if centre_v { avail.y.max(h) } else { h };
     let (outer, _) = ui.allocate_exact_size(egui::vec2(avail.x, outer_h), egui::Sense::hover());
     let rect = egui::Rect::from_center_size(outer.center(), egui::vec2(w, h));
+    if !ready {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Preparing the preview\u{2026}\nThe first time can take a minute.",
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().weak_text_color(),
+        );
+        return;
+    }
     let size_px = scaled_pixels((w, h), ui.ctx().pixels_per_point(), scale);
     ui.painter()
         .add(egui_wgpu::Callback::new_paint_callback(rect, AuroraCallback { params, size_px }));
@@ -696,14 +754,27 @@ impl SettingsApp {
             )
             .into());
         }
-        let mut renderer = rs.renderer.write();
-        SettingsView::install(
-            &rs.device,
-            &rs.queue,
-            rs.target_format,
-            &mut renderer.callback_resources,
-        );
-        Ok(SettingsApp { view: SettingsView::new(cfg) })
+        let mut view = SettingsView::new(cfg);
+        #[cfg(windows)]
+        if let Some(installer) = crate::install::for_this_program() {
+            view = view.with_installer(InstallPanel::new(installer));
+        }
+
+        // The shader can take most of a minute to build the first time, as on a
+        // fresh download. Not on this thread, or Windows would call the window
+        // "not responding" (and nothing would show until it finished).
+        view.preview_ready.store(false, Ordering::Relaxed);
+        let ready = view.preview_ready.clone();
+        let (device, queue, format) = (rs.device.clone(), rs.queue.clone(), rs.target_format);
+        let renderer = rs.renderer.clone();
+        let ctx = cc.egui_ctx.clone();
+        std::thread::Builder::new().name("aursavr-preview".into()).spawn(move || {
+            let resources = PreviewResources::new(&device, &queue, format);
+            renderer.write().callback_resources.insert(resources);
+            ready.store(true, Ordering::Relaxed);
+            ctx.request_repaint();
+        })?;
+        Ok(SettingsApp { view })
     }
 }
 
@@ -944,6 +1015,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::install::tests::Rig;
 
     #[test]
     fn every_occasions_setting_has_a_distinct_name() {
@@ -1066,6 +1138,38 @@ mod tests {
         assert!(s.save(&path).is_err());
         assert!(s.dirty);
         assert!(matches!(s.status(), Status::Error(ref m) if !m.is_empty()));
+    }
+
+    fn view_with_installer(rig: &Rig, save_to: std::path::PathBuf) -> SettingsView {
+        SettingsView::new(Config::default())
+            .with_save_path(save_to)
+            .with_installer(InstallPanel::new(rig.installer()).without_warm_up())
+    }
+
+    #[test]
+    fn setting_as_screensaver_saves_the_unsaved_settings_first() {
+        let rig = Rig::new("view-save");
+        let scratch = Scratch::new("install-save");
+        let path = scratch.0.join("config.toml");
+        let mut view = view_with_installer(&rig, path.clone());
+        view.state.update(|c| c.speed = 2.0);
+        view.set_as_screensaver();
+        assert_eq!(Config::load_from(&path).speed, 2.0);
+        assert!(!view.state.dirty);
+        assert!(rig.installer().target().is_file());
+    }
+
+    #[test]
+    fn a_failed_save_stops_the_install() {
+        let rig = Rig::new("view-fail");
+        let scratch = Scratch::new("install-fail");
+        let file = scratch.0.join("plain-file");
+        std::fs::write(&file, "x").unwrap();
+        let mut view = view_with_installer(&rig, file.join("config.toml"));
+        view.state.update(|c| c.speed = 2.0);
+        view.set_as_screensaver();
+        assert!(matches!(view.state.status(), Status::Error(_)));
+        assert!(!rig.installer().target().exists());
     }
 
     #[test]
