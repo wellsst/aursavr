@@ -64,6 +64,16 @@ pub struct Moon {
     pub radius: f32,
 }
 
+/// Where the moon hangs over a screen with `seed`, whatever its phase and
+/// whether it shows at all (see [`Moon::place`]). Things that share its part of
+/// the sky keep clear of this, so that they do not move as the moon comes and
+/// goes.
+pub fn place(seed: u32) -> [f32; 2] {
+    // Its own hashes, apart from the meteors' and the foreground's.
+    let unit = |salt: u32| stretch_unit(seed, 0, 0x5bd1_e995 ^ salt);
+    [(0.6 * unit(1) - 0.3) as f32, (0.62 + 0.2 * unit(2)) as f32]
+}
+
 /// The moon over a screen with `seed`, or `None` when there is nothing to
 /// see (a new moon, or a phase that is not one). Each screen has its own
 /// sky, so its own place for the moon; a place holds still for good.
@@ -71,13 +81,7 @@ pub fn moon(phase: f32, seed: u32) -> Option<Moon> {
     if !(0.0..1.0).contains(&phase) || lit(phase) < SLIVER {
         return None;
     }
-    // Its own hashes, apart from the meteors' and the foreground's.
-    let unit = |salt: u32| stretch_unit(seed, 0, 0x5bd1_e995 ^ salt);
-    Some(Moon {
-        phase,
-        place: [(0.6 * unit(1) - 0.3) as f32, (0.62 + 0.2 * unit(2)) as f32],
-        radius: 0.022,
-    })
+    Some(Moon { phase, place: place(seed), radius: 0.022 })
 }
 
 #[cfg(test)]

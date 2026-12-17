@@ -314,12 +314,13 @@ pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
     };
 }
 
-/// Put the planets among the stars when `on` (after the moon, which they keep
-/// clear of). Like [`decorate`], only the Realistic look gets them; but they
-/// are no occasion, so they do not follow the occasions setting.
+/// Put the planets among the stars when `on`. They keep clear of the place
+/// the moon hangs in whether it shows tonight or not, so they never move as
+/// it comes and goes. Like [`decorate`], only the Realistic look gets them;
+/// but they are no occasion, so they do not follow the occasions setting.
 pub fn add_planets(p: &mut SceneParams, on: bool) {
     p.planets = match (on, p.realism) {
-        (true, Realism::Realistic) => Some(planets(p.seed, p.moon.map(|m| m.place))),
+        (true, Realism::Realistic) => Some(planets(p.seed, Some(crate::moon::place(p.seed)))),
         _ => None,
     };
 }
@@ -427,6 +428,25 @@ mod tests {
                 let d = ((planet.place[0] - m[0]) * 1.5).hypot(planet.place[1] - m[1]);
                 assert!(d >= 0.32, "seed {seed}: {d} from the moon");
             }
+        }
+    }
+
+    #[test]
+    fn the_planets_stay_put_whether_the_moon_shows_or_not() {
+        // A new moon, a full one and no moon at all (or the setting off): the
+        // planets never jump as the moon comes and goes.
+        for seed in 0..200 {
+            let planets_with = |moon_on, phase: Option<f32>| {
+                let mut p = scene_params(&cfg(), 0.0, seed);
+                p.realism = Realism::Realistic;
+                add_moon(&mut p, moon_on, phase);
+                add_planets(&mut p, true);
+                p.planets
+            };
+            let full = planets_with(true, Some(0.5));
+            assert_eq!(planets_with(true, Some(0.0)), full, "seed {seed}: new moon");
+            assert_eq!(planets_with(true, None), full, "seed {seed}: no phase");
+            assert_eq!(planets_with(false, Some(0.5)), full, "seed {seed}: moon off");
         }
     }
 
