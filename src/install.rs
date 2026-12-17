@@ -14,7 +14,7 @@ const ACTIVE: &str = "ScreenSaveActive";
 const TIMEOUT: &str = "ScreenSaveTimeOut";
 /// Seconds of idle time, given only when Windows has none: the saver would
 /// otherwise never start.
-const DEFAULT_TIMEOUT: &str = "600";
+const DEFAULT_TIMEOUT: u32 = 600;
 
 /// The string values of the key that holds the screensaver setting.
 pub trait Registry {
@@ -22,8 +22,9 @@ pub trait Registry {
     fn set(&self, name: &str, value: &str) -> io::Result<()>;
     /// Removing a value that is not there is not an error.
     fn remove(&self, name: &str) -> io::Result<()>;
-    /// Tells Windows that the screensaver setting changed.
-    fn notify(&self) {}
+    /// Tells Windows that the screensaver setting changed, and the idle time
+    /// in seconds if that was set too.
+    fn notify(&self, _new_timeout: Option<u32>) {}
 }
 
 /// How this program stands as the user's screensaver.
@@ -106,10 +107,11 @@ impl Installer {
         let _ = fs::remove_file(self.aside());
         self.registry.set(SAVER, &target.display().to_string())?;
         self.registry.set(ACTIVE, "1")?;
-        if self.idle_minutes().is_none() {
-            self.registry.set(TIMEOUT, DEFAULT_TIMEOUT)?;
+        let new_timeout = self.idle_minutes().is_none().then_some(DEFAULT_TIMEOUT);
+        if let Some(seconds) = new_timeout {
+            self.registry.set(TIMEOUT, &seconds.to_string())?;
         }
-        self.registry.notify();
+        self.registry.notify(new_timeout);
         Ok(())
     }
 
@@ -191,6 +193,7 @@ mod user_registry {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETSCREENSAVEACTIVE,
+        SPI_SETSCREENSAVETIMEOUT,
     };
 
     /// String values under one key of `HKEY_CURRENT_USER`.
@@ -267,19 +270,25 @@ mod user_registry {
             check(status)
         }
 
-        fn notify(&self) {
+        fn notify(&self, new_timeout: Option<u32>) {
             // Off the caller's thread: this waits on every open window.
-            std::thread::spawn(|| {
-                // SAFETY: this action takes no pointer. A failure only means an
-                // open Screen Saver Settings dialog needs reopening.
-                let _ = unsafe {
-                    SystemParametersInfoW(
-                        SPI_SETSCREENSAVEACTIVE,
-                        1,
-                        None,
-                        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-                    )
+            std::thread::spawn(move || {
+                let tell = |action, value| {
+                    // SAFETY: neither action takes a pointer. A failure only
+                    // means the change applies after the next sign-in.
+                    let _ = unsafe {
+                        SystemParametersInfoW(
+                            action,
+                            value,
+                            None,
+                            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+                        )
+                    };
                 };
+                tell(SPI_SETSCREENSAVEACTIVE, 1);
+                if let Some(seconds) = new_timeout {
+                    tell(SPI_SETSCREENSAVETIMEOUT, seconds);
+                }
             });
         }
     }
@@ -293,7 +302,11 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     #[derive(Clone, Default)]
-    pub(crate) struct Fake(Rc<RefCell<BTreeMap<String, String>>>);
+    pub(crate) struct Fake(
+        Rc<RefCell<BTreeMap<String, String>>>,
+        /// The new idle time passed with each notification.
+        Rc<RefCell<Vec<Option<u32>>>>,
+    );
 
     impl Fake {
         pub(crate) fn value(&self, name: &str) -> Option<String> {
@@ -315,6 +328,9 @@ pub(crate) mod tests {
         fn remove(&self, name: &str) -> io::Result<()> {
             self.0.borrow_mut().remove(name);
             Ok(())
+        }
+        fn notify(&self, new_timeout: Option<u32>) {
+            self.1.borrow_mut().push(new_timeout);
         }
     }
 
@@ -384,6 +400,19 @@ pub(crate) mod tests {
             rig.installer().install().unwrap();
             assert_eq!(rig.registry.value(TIMEOUT).as_deref(), Some("600"), "{before:?}");
         }
+    }
+
+    /// Windows only picks up a new idle time at once if it is told of it.
+    #[test]
+    fn a_new_idle_time_is_passed_on_to_windows() {
+        let rig = Rig::new("notify-new");
+        rig.installer().install().unwrap();
+        assert_eq!(*rig.registry.1.borrow(), [Some(600)]);
+
+        let rig = Rig::new("notify-kept");
+        rig.registry.put(TIMEOUT, "300");
+        rig.installer().install().unwrap();
+        assert_eq!(*rig.registry.1.borrow(), [None]);
     }
 
     #[test]

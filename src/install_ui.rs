@@ -91,7 +91,15 @@ impl InstallPanel {
         self.message.as_ref()
     }
 
+    /// The graphics are being prepared, which holds the installed file.
+    pub fn busy(&self) -> bool {
+        self.preparing.load(Ordering::Relaxed)
+    }
+
     pub fn set_up(&mut self) {
+        if self.busy() {
+            return;
+        }
         self.message = Some(match self.installer.install() {
             Ok(()) => {
                 if self.warm {
@@ -108,6 +116,9 @@ impl InstallPanel {
     }
 
     pub fn remove(&mut self) {
+        if self.busy() {
+            return;
+        }
         self.message = Some(match self.installer.uninstall() {
             Ok(Removed::Clean) => Ok("Removed. Your settings are kept.".into()),
             Ok(Removed::Leftover(path)) => Ok(format!(
@@ -145,21 +156,22 @@ impl InstallPanel {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let mut action = None;
         ui.add_space(4.0);
+        let idle = !self.busy();
         ui.horizontal_wrapped(|ui| {
             ui.strong(self.headline());
             if let Some(label) = self.set_up_label() {
-                if ui.button(label).clicked() {
+                if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
                     action = Some(Action::SetUp);
                 }
             }
-            if self.removable && ui.button("Uninstall").clicked() {
+            if self.removable && ui.add_enabled(idle, egui::Button::new("Uninstall")).clicked() {
                 action = Some(Action::Remove);
             }
             if ui.link("Licences").clicked() {
                 self.show_licences = true;
             }
         });
-        if self.preparing.load(Ordering::Relaxed) {
+        if self.busy() {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 ui.label(
@@ -283,6 +295,21 @@ mod tests {
         };
         assert!(text.contains("Screen Saver Settings"), "{text}");
         assert_eq!(panel.set_up_label(), Some("Set as my screensaver"));
+    }
+
+    /// The installed file is in use while it builds the shader.
+    #[test]
+    fn nothing_changes_while_the_graphics_are_being_prepared() {
+        let rig = Rig::new("ui-busy");
+        let mut panel = panel(&rig);
+        panel.set_up();
+        panel.preparing.store(true, Ordering::Relaxed);
+        assert!(panel.busy());
+        panel.remove();
+        assert!(rig.installer().target().is_file());
+        std::fs::write(rig.installer().target(), b"an older program").unwrap();
+        panel.set_up();
+        assert_eq!(std::fs::read(rig.installer().target()).unwrap(), b"an older program");
     }
 
     #[test]
