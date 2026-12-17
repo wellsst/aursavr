@@ -2040,10 +2040,12 @@ fn fs_milky(in: VsOut) -> @location(0) vec4<f32> {
     let crowd = exp(-across_c * across_c / (2.0 * MILKY_WIDTH * MILKY_WIDTH))
         * smoothstep(0.08, 0.5, centre.y + 0.62)
         * (0.45 + 0.55 * exp(-along_c * along_c / (2.0 * 0.45 * 0.45)));
-    if (crowd > 0.02 && hash2(cell, 71u) < 1.4 * crowd) {
+    if (crowd > 0.02 && hash2(cell, 71u) < 0.5 * crowd) {
         let jitter = vec2<f32>(hash2(cell, 75u), hash2(cell, 77u)) * 0.5 + 0.25;
         let offs = (fract(q) - jitter) * 4.0;   // in texels
-        let shine = exp(-dot(offs, offs) / 0.6) * (0.0035 + 0.006 * hash2(cell, 73u));
+        // Many dim ones and a few bright.
+        let mag = hash2(cell, 73u);
+        let shine = exp(-dot(offs, offs) / 0.6) * (0.003 + 0.01 * mag * mag * mag);
         light += vec3<f32>(0.9, 0.92, 1.0) * shine;
     }
     // The same dither as the sky's, so the broad faint glow does not band.

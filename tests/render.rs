@@ -2207,7 +2207,10 @@ fn the_milky_ways_stars_glide_as_the_sky_drifts_and_do_not_hop() {
     // a texel never takes any texel across a boundary, and a hop would not show.)
     let (first, second) = (added(0.4 * texel, &mut shot), added(0.65 * texel, &mut shot));
     let biggest = first.iter().zip(&second).map(|(a, b)| (a - b).abs()).max().unwrap();
-    assert!(biggest <= 12, "a star changed by {biggest} levels in a quarter-texel drift");
+    // (A star gliding by a quarter of a texel changes by about 14 levels at
+    // most, the brightest one; the dimmest hop is about 22, and the brightest
+    // twice that.)
+    assert!(biggest <= 18, "a star changed by {biggest} levels in a quarter-texel drift");
     // (And there are stars in it to move: some texels are well above the glow.)
     assert!(first.iter().filter(|&&d| d >= 8).count() > 20, "no stars to test");
 }
