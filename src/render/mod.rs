@@ -34,7 +34,7 @@ const COLUMN_ROWS: u32 = 8;
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (688 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (720 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -82,6 +82,10 @@ struct Uniforms {
     /// then (stride, 0, 0, 0).
     visitor_place: [f32; 4],
     visitor_more: [f32; 4],
+    /// The loon's x, waterline, heading and length, then (sunk, ring x, ring
+    /// age, 0); length 0 when there is none.
+    loon_place: [f32; 4],
+    loon_more: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
     bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
@@ -96,6 +100,8 @@ impl Uniforms {
         let moon = p.moon.filter(|_| real);
         let flock = p.flock.filter(|_| real);
         let visitor = p.visitor.filter(|_| real);
+        // (Only a lake has water for it.)
+        let loon = p.loon.filter(|_| real && p.horizon == Horizon::Lake);
         Uniforms {
             palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
             res: [res.0 as f32, res.1 as f32],
@@ -163,6 +169,8 @@ impl Uniforms {
                 [kind, v.x, v.dir, v.size]
             }),
             visitor_more: visitor.map_or([0.0; 4], |v| [v.gait, 0.0, 0.0, 0.0]),
+            loon_place: loon.map_or([0.0; 4], |l| [l.x, l.y, l.dir, l.size]),
+            loon_more: loon.map_or([0.0; 4], |l| [l.sunk, l.ring_x, l.ring, 0.0]),
             flock_more: flock.map_or([0.0; 4], |f| {
                 [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, f32::from(f.owl), 0.0]
             }),
@@ -215,6 +223,7 @@ pub struct Renderer {
     bat_pipeline: wgpu::RenderPipeline,
     goose_pipeline: wgpu::RenderPipeline,
     visitor_pipeline: wgpu::RenderPipeline,
+    loon_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     offscreen: Option<Offscreen>,
@@ -357,6 +366,7 @@ impl Renderer {
         let bat_entry = if srgb { "fs_bat_srgb" } else { "fs_bat" };
         let goose_entry = if srgb { "fs_goose_srgb" } else { "fs_goose" };
         let visitor_entry = if srgb { "fs_visitor_srgb" } else { "fs_visitor" };
+        let loon_entry = if srgb { "fs_loon_srgb" } else { "fs_loon" };
         // The upscale draws the sky's part of the picture; a second draw lays
         // the land over its band along the horizon at the target's resolution.
         let blit_pipeline = fullscreen_pipeline(
@@ -454,11 +464,12 @@ impl Renderer {
             "firefly pipeline",
         );
         // Solid things, not light: they cover what is behind them.
-        let [pumpkin_pipeline, bat_pipeline, goose_pipeline, visitor_pipeline] = [
+        let [pumpkin_pipeline, bat_pipeline, goose_pipeline, visitor_pipeline, loon_pipeline] = [
             ("vs_pumpkin", pumpkin_entry, "pumpkin pipeline"),
             ("vs_bat", bat_entry, "bat pipeline"),
             ("vs_goose", goose_entry, "goose pipeline"),
             ("vs_visitor", visitor_entry, "visitor pipeline"),
+            ("vs_loon", loon_entry, "loon pipeline"),
         ]
         .map(|(vertex, fragment, label)| {
             fullscreen_pipeline(
@@ -502,6 +513,7 @@ impl Renderer {
             bat_pipeline,
             goose_pipeline,
             visitor_pipeline,
+            loon_pipeline,
             blit_layout,
             sampler,
             offscreen: None,
@@ -599,6 +611,10 @@ impl Renderer {
             pass.draw(0..6 * LAND_STRIPS, 0..1);
             if uniforms.moon_place[2] > 0.0 {
                 pass.set_pipeline(&self.moon_pipeline);
+                pass.draw(0..6, 0..1);
+            }
+            if uniforms.loon_place[3] > 0.0 {
+                pass.set_pipeline(&self.loon_pipeline);
                 pass.draw(0..6, 0..1);
             }
             if uniforms.visitor_place[0] > 0.0 {
@@ -799,9 +815,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_688_bytes() {
+    fn uniform_block_is_720_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 688);
+        assert_eq!(size, 720);
         assert_eq!(size % 16, 0);
     }
 }

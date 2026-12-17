@@ -43,6 +43,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         moon: None,
         flock: None,
         visitor: None,
+        loon: None,
     }
 }
 
@@ -1864,4 +1865,92 @@ fn a_visitor_does_not_pop_when_the_foreground_fades() {
     assert!(total(&quarter) < total(&held) * 3 / 4, "not dimmer at a quarter: {}", total(&quarter));
     assert!(total(&quarter) > total(&held) / 4, "gone at a quarter: {}", total(&quarter));
     assert!(total(&middle) * 10 < total(&held), "still there in the middle: {}", total(&middle));
+}
+
+// ---- a loon -------------------------------------------------------------
+
+fn a_loon(x: f32, y: f32, sunk: f32, ring: f32) -> aursavr::wildlife::Loon {
+    aursavr::wildlife::Loon { x, y, dir: 1.0, size: 0.05, sunk, ring_x: x, ring }
+}
+
+#[test]
+fn a_loon_floats_on_the_lake_in_both_formats_and_only_darkens_it() {
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (1280u32, 720u32);
+        let base = realistic(Horizon::Lake);
+        let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+        let without = shot(&base);
+        let with = shot(&SceneParams { loon: Some(a_loon(0.1, 0.12, 0.0, 2.0)), ..base });
+        let changed = changed_pixels(&without, &with);
+        assert!(changed > 200, "{format:?}: the loon hardly shows ({changed} pixels)");
+        assert!(
+            without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) <= luma(a) + 3),
+            "{format:?}: the loon lit something"
+        );
+        // Not above the water: nothing in the top third of the picture changes.
+        let top = (size.1 / 3) as usize * (size.0 * 4) as usize;
+        assert!(without[..top] == with[..top], "{format:?}: the loon reaches the sky");
+        // Under, it is gone, and the ring it left on the water is light.
+        let under = shot(&SceneParams { loon: Some(a_loon(0.1, 0.12, 1.0, 0.3)), ..base });
+        assert!(changed_pixels(&without, &under) > 20, "{format:?}: no ring");
+        assert!(
+            without.chunks_exact(4).zip(under.chunks_exact(4)).all(|(a, b)| luma(b) + 3 >= luma(a)),
+            "{format:?}: a ring darkened the water"
+        );
+        assert!(without.chunks_exact(4).zip(under.chunks_exact(4)).any(|(a, b)| luma(b) > luma(a) + 6));
+    }
+}
+
+#[test]
+fn a_loon_needs_the_lake_the_realistic_look_and_to_be_on_the_screen() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in [Horizon::Pines, Horizon::Mountains, Horizon::Flat, Horizon::Forest] {
+        let base = realistic(hz);
+        let without = scene(&gpu, &mut renderer, &base, size);
+        let with = scene(&gpu, &mut renderer, &SceneParams { loon: Some(a_loon(0.1, 0.12, 0.0, 2.0)), ..base }, size);
+        assert!(without == with, "{hz:?} drew a loon");
+    }
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Lake) };
+    let still = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { loon: Some(a_loon(0.1, 0.12, 0.0, 2.0)), ..efficient }, size);
+    assert!(still == with, "the Efficient look drew a loon");
+    let base = realistic(Horizon::Lake);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    for x in [-0.7f32, 0.7] {
+        let with = scene(&gpu, &mut renderer, &SceneParams { loon: Some(a_loon(x, 0.12, 0.0, 2.0)), ..base }, size);
+        assert!(without == with, "a loon on the screen at {x}");
+    }
+}
+
+/// The bank fading to a new stretch of ground does not make the loon pop: it
+/// goes behind it, or comes out from it, as the bank dissolves.
+#[test]
+fn a_loon_does_not_pop_when_the_foreground_fades() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let base = realistic(Horizon::Lake);
+    let swimmer = Some(a_loon(0.1, 0.05, 0.0, 2.0));
+    let mut only = |near_from, near_to, near_fade| {
+        let ground = SceneParams { near_from, near_to, near_fade, ..base };
+        let a = scene(&gpu, &mut renderer, &ground, size);
+        let b = scene(&gpu, &mut renderer, &SceneParams { loon: swimmer, ..ground }, size);
+        a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(p, q)| luma(p).abs_diff(luma(q))).collect::<Vec<_>>()
+    };
+    let total = |v: &[u32]| v.iter().map(|&x| x as u64).sum::<u64>();
+    let near = |a: &[u32], b: &[u32]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as u64).sum::<u64>();
+    for (from, to) in [(0.0, 5.0), (5.0, 9.0), (0.0, 7.0)] {
+        let held = only(from, to, 0.0);
+        let begun = only(from, to, 0.001);
+        let ending = only(from, to, 0.999);
+        let arrived = only(to, to, 0.0);
+        let bigger = total(&held).max(total(&arrived));
+        assert!(bigger > 2_000, "{from}->{to}: a loon hardly shows: {} and {}", total(&held), total(&arrived));
+        assert!(near(&held, &begun) * 50 < bigger, "{from}->{to}: a pop as the fade begins: {}", near(&held, &begun));
+        assert!(near(&ending, &arrived) * 50 < bigger, "{from}->{to}: a pop as it ends: {}", near(&ending, &arrived));
+    }
 }

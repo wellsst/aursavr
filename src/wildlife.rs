@@ -64,6 +64,25 @@ pub struct Visitor {
     pub gait: f32,
 }
 
+/// A loon on the lake, as it is at this moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Loon {
+    /// Where it floats: a fraction of the screen's width from the middle.
+    pub x: f32,
+    /// How high on the screen its waterline is, in screen heights.
+    pub y: f32,
+    /// Which way it faces: 1 to the right, -1 to the left.
+    pub dir: f32,
+    /// Its length, in screen heights.
+    pub size: f32,
+    /// How far under it is, 0 afloat to 1 gone.
+    pub sunk: f32,
+    /// A ring spreading on the water: where (as `x`) and how old, 0 new to 1
+    /// gone (more than 1 for none).
+    pub ring_x: f32,
+    pub ring: f32,
+}
+
 /// The most geese in a flock.
 pub const MAX_GEESE: u32 = 9;
 
@@ -131,6 +150,65 @@ impl From<Owl> for Flock {
         Flock { y: o.y, dir: o.dir, progress: o.progress, size: o.size, count: 1, beat: o.beat, owl: true }
     }
 }
+
+/// The loon on the lake at wall-clock time `t` seconds, if any, with
+/// `per_hour` of them on average. It swims the whole width in two and a half
+/// to four minutes, diving twice (a ring on the water where it goes under,
+/// and another where it comes up), and is off the screen at either end.
+pub fn loon(t: f32, per_hour: f32, seed: u32) -> Option<Loon> {
+    if !(per_hour > 0.0 && t.is_finite()) {
+        return None;
+    }
+    let t = f64::from(t).max(0.0);
+    let slot = (t / WALK_SLOT).floor();
+    let unit = |salt: u32| stretch_unit(seed, slot as u32, 0x68e3_1da4 ^ salt);
+    if unit(1) >= (f64::from(per_hour) * WALK_SLOT / 3600.0).min(1.0) {
+        return None;
+    }
+    let life = 150.0 + 90.0 * unit(2);
+    let age = t - slot * WALK_SLOT - unit(3) * (WALK_SLOT - life);
+    if !(0.0..life).contains(&age) {
+        return None;
+    }
+    let dir: f32 = if unit(4) < 0.5 { -1.0 } else { 1.0 };
+    let x_at = |age: f64| dir * (2.0 * LOON_REACH * age / life - LOON_REACH) as f32;
+    // Higher on the screen is farther off, and smaller.
+    let far = unit(5);
+    let y = 0.07 + 0.08 * far;
+    let size = 0.055 - 0.025 * far;
+    // Two dives, in the first and the second half of the swim, each lasting
+    // a quarter of a minute or so: under in a second and a half, up in one.
+    let (mut sunk, mut ring_x, mut ring) = (0.0f64, 0.0f32, 2.0f32);
+    for (k, (earliest, spread)) in [(0.12, 0.2), (0.55, 0.15)].into_iter().enumerate() {
+        let go = life * (earliest + spread * unit(6 + k as u32));
+        let stay = 14.0 + 10.0 * unit(8 + k as u32);
+        let into = age - go;
+        if (0.0..stay).contains(&into) {
+            let (down, up) = (1.6, 1.2);
+            let smooth = |x: f64| x * x * (3.0 - 2.0 * x);
+            sunk = if into < down {
+                smooth(into / down)
+            } else if into > stay - up {
+                smooth((stay - into) / up)
+            } else {
+                1.0
+            };
+        }
+        if (0.0..RING_LIFE).contains(&into) {
+            (ring_x, ring) = (x_at(go), (into / RING_LIFE) as f32);
+        }
+        let up = age - (go + stay);
+        if (0.0..RING_LIFE).contains(&up) {
+            (ring_x, ring) = (x_at(go + stay), (up / RING_LIFE) as f32);
+        }
+    }
+    Some(Loon { x: x_at(age), y: y as f32, dir, size: size as f32, sunk: sunk as f32, ring_x, ring })
+}
+
+/// How far from the middle (in screen widths) a loon comes in and goes out.
+const LOON_REACH: f64 = 0.7;
+/// How long a ring spreads on the water, in seconds.
+const RING_LIFE: f64 = 6.0;
 
 /// A walker's slot is longer than a flock's, to hold a slow walk across the
 /// whole screen.
@@ -355,6 +433,83 @@ mod tests {
             }
         }
         assert!(deer > 5 && fox > 5, "{deer} deer and {fox} foxes in 20 hours at 6 an hour");
+    }
+
+    #[test]
+    fn loons_follow_their_rate_and_not_at_rate_zero() {
+        let loons = passes(|t| loon(t, 2.0, 7), 20);
+        assert!((25..=56).contains(&loons), "{loons} loons in 20 hours at 2 an hour");
+        for rate in [0.0, -1.0, f32::NAN] {
+            assert_eq!(passes(|t| loon(t, rate, 7), 5), 0, "loon at {rate}");
+        }
+    }
+
+    #[test]
+    fn a_loon_swims_the_whole_water_slowly_and_is_off_the_screen_at_both_ends() {
+        let (mut seen, mut run) = (0, 0.0f64);
+        let (mut first, mut last) = (None::<Loon>, None::<Loon>);
+        for i in 0..144_000 {
+            match loon(i as f32 * 0.5, 6.0, 5) {
+                Some(l) => {
+                    let start = *first.get_or_insert(l);
+                    assert_eq!((l.dir, l.y, l.size), (start.dir, start.y, start.size));
+                    assert!((0.07..=0.15).contains(&l.y), "y {}", l.y);
+                    assert!((0.029..=0.056).contains(&l.size), "size {}", l.size);
+                    assert!(l.dir == 1.0 || l.dir == -1.0);
+                    assert!((0.0..=1.0).contains(&l.sunk) && l.ring >= 0.0, "{l:?}");
+                    run += 0.5;
+                    last = Some(l);
+                }
+                None => {
+                    if let (true, Some(f), Some(l)) = (run > 0.0, first, last) {
+                        seen += 1;
+                        assert!((149.5..=240.5).contains(&run), "a swim of {run} s");
+                        assert!(f.x * f.dir < -0.69 && l.x * f.dir > 0.69, "{f:?} {l:?}");
+                    }
+                    (run, first, last) = (0.0, None, None);
+                }
+            }
+        }
+        assert!(seen > 20, "{seen} swims");
+    }
+
+    #[test]
+    fn a_loon_dives_twice_with_a_ring_at_each_end_of_each_dive() {
+        // Find one full swim and walk through it a tenth of a second at a time.
+        let start = (0..20_000)
+            .map(|i| i as f32 * 0.5)
+            .find(|&t| loon(t, 6.0, 5).is_some() && loon(t - 0.5, 6.0, 5).is_none())
+            .expect("a loon");
+        let (mut dives, mut rings, mut deepest) = (0, 0, 0.0f32);
+        let (mut was_under, mut had_ring) = (false, false);
+        let mut before = None::<Loon>;
+        for i in 0..4_000 {
+            let Some(l) = loon(start + i as f32 * 0.1, 6.0, 5) else { break };
+            if let Some(b) = before {
+                assert!((l.sunk - b.sunk).abs() < 0.2, "sunk jumped {} to {}", b.sunk, l.sunk);
+                assert!((l.x - b.x).abs() < 0.001, "x jumped");
+            }
+            let under = l.sunk > 0.0;
+            dives += usize::from(under && !was_under);
+            let ring = l.ring < 1.0;
+            rings += usize::from(ring && !had_ring);
+            if ring {
+                assert!(l.ring_x.abs() < 0.75, "ring at {}", l.ring_x);
+            }
+            deepest = deepest.max(l.sunk);
+            (was_under, had_ring, before) = (under, ring, Some(l));
+        }
+        assert_eq!((dives, rings), (2, 4), "dives {dives}, rings {rings}");
+        assert_eq!(deepest, 1.0);
+    }
+
+    #[test]
+    fn loons_are_safe_for_any_time() {
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0, 1e30, f32::MAX] {
+            if let Some(l) = loon(t, 600.0, 3) {
+                assert!([l.x, l.y, l.size, l.sunk, l.ring_x, l.ring].iter().all(|v| v.is_finite()));
+            }
+        }
     }
 
     #[test]

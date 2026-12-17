@@ -72,6 +72,8 @@ struct Uniforms {
     flock_more: vec4<f32>,   // how many geese (0 for none), where their wings are in the beat
     visitor_place: vec4<f32>, // 0 none, 1 fox, 2 deer; x (a fraction of the width), heading, height
     visitor_more: vec4<f32>,  // where its legs are in their stride
+    loon_place: vec4<f32>,    // x (a fraction of the width), waterline, heading, length; length 0 for none
+    loon_more: vec4<f32>,     // how far under it is, a ring's x and age (over 1 for none)
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -2119,6 +2121,108 @@ fn fs_visitor(in: VisitorOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_visitor_srgb(in: VisitorOut) -> @location(0) vec4<f32> {
     return visitor_pixel(in, true);
+}
+
+// ---- a loon ------------------------------------------------------------
+//
+// One bird afloat on the lake, drawn over the finished picture as a small
+// quad. The water does not move when the foreground fades, only the near
+// bank does, so there is one copy; it goes behind the bank by the column, as
+// the land would, blended between the two stretches of ground by the fade.
+
+struct LoonOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // Where the pixel is from the loon's waterline spot, in its lengths.
+    @location(1) at: vec2<f32>,
+    // One target pixel in its lengths, how far under it is, and the ring's age.
+    @location(2) @interpolate(flat) look: vec3<f32>,
+    // The ring's middle, in lengths from the quad's.
+    @location(3) @interpolate(flat) ring_dx: f32,
+};
+
+@vertex
+fn vs_loon(@builtin(vertex_index) i: u32) -> LoonOut {
+    let aspect = u.res.x / u.res.y;
+    let length_ = max(u.loon_place.w, 2.0 * u.target_px);
+    let sunk = u.loon_more.x;
+    let here = u.loon_place.x * aspect;
+    let ring_here = u.loon_more.y * aspect;
+    // Fully under, the quad stays with the ring it left.
+    let centre = select(here, ring_here, sunk >= 0.999);
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u));
+    var out: LoonOut;
+    out.at = vec2<f32>(mix(-4.6, 4.6, corner.x), mix(-0.9, 0.5, corner.y));
+    out.look = vec3<f32>(u.target_px / length_, sunk, u.loon_more.z);
+    out.ring_dx = (ring_here - centre) / length_;
+    let p = vec2<f32>(centre, u.loon_place.y) + out.at * length_;
+    out.uv = vec2<f32>(p.x / aspect + 0.5, 1.0 - p.y);
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// The loon in profile, in its lengths: the waterline is y = 0, its head to
+// the right. (Roughly the distance to it.)
+fn loon_sd(q: vec2<f32>) -> f32 {
+    var d = sd_ellipse(q, vec2<f32>(0.0, 0.0), vec2<f32>(0.5, 0.13));
+    d = min(d, sd_capsule(q, vec2<f32>(-0.45, 0.01), vec2<f32>(-0.62, -0.01), 0.025));
+    d = min(d, sd_capsule(q, vec2<f32>(0.36, 0.06), vec2<f32>(0.45, 0.29), 0.04));
+    d = min(d, sd_ellipse(q, vec2<f32>(0.47, 0.31), vec2<f32>(0.07, 0.045)));
+    d = min(d, sd_capsule(q, vec2<f32>(0.52, 0.31), vec2<f32>(0.66, 0.30), 0.014));
+    return d;
+}
+
+fn loon_pixel(in: LoonOut, srgb: bool) -> vec4<f32> {
+    let px = in.look.x;
+    let sunk = in.look.y;
+    let age = in.look.z;
+    // Behind the near bank where it stands higher than the water here.
+    let dims = textureDimensions(land_cols);
+    let col = clamp(i32(in.uv.x * f32(dims.x)), 0, i32(dims.x) - 1);
+    let col_px = (u.res.x / u.res.y) / f32(dims.x);
+    let here = (1.0 - in.uv.y);
+    var top_from = land_tops_at(col, false).z;
+    var top_to = top_from;
+    if (u.near_fade > 0.0) {
+        top_to = land_tops_at(col, true).z;
+    }
+    let seen_from = smoothstep(top_from - col_px, top_from + col_px, here);
+    let seen_to = smoothstep(top_to - col_px, top_to + col_px, here);
+    let seen = mix(seen_from, seen_to, u.near_fade) * select(0.0, 1.0, u.horizon == 4u);
+
+    let q = vec2<f32>(in.at.x * u.loon_place.z, in.at.y);
+    // Sinking takes it down below its waterline, which hides the rest.
+    let above = smoothstep(-px, px, in.at.y);
+    let body = (1.0 - smoothstep(-px, px, loon_sd(q + vec2<f32>(0.0, sunk * 0.55)))) * above;
+    // Its reflection: the same turned over, broken by ripples.
+    let r = vec2<f32>(q.x + 0.02 * sin(in.at.y * 70.0), -in.at.y);
+    let mirror = (1.0 - smoothstep(-px, px, loon_sd(r + vec2<f32>(0.0, sunk * 0.55))))
+        * (1.0 - above) * 0.3 * (1.0 - sunk);
+    var c = vec3<f32>(0.012, 0.017, 0.028);
+    var glint = vec3<f32>(0.0);
+    if (age < 1.0) {
+        let rr = 0.3 + 2.8 * age;
+        let e = length(vec2<f32>((in.at.x - in.ring_dx) / rr, in.at.y / (0.2 * rr)));
+        let d = (e - 1.0) * rr * 0.2;
+        glint = vec3<f32>(0.10, 0.135, 0.18) * (1.0 - age) * (1.0 - age) * exp(-d * d / 0.0016);
+    }
+    if (srgb) {
+        c = pow(c, vec3<f32>(2.2));
+        glint = pow(glint, vec3<f32>(2.2));
+    }
+    let cover = max(body * 0.95, mirror) * seen;
+    return vec4<f32>(c * cover + glint * seen, cover);
+}
+
+@fragment
+fn fs_loon(in: LoonOut) -> @location(0) vec4<f32> {
+    return loon_pixel(in, false);
+}
+
+@fragment
+fn fs_loon_srgb(in: LoonOut) -> @location(0) vec4<f32> {
+    return loon_pixel(in, true);
 }
 
 // ---- fireworks -------------------------------------------------------

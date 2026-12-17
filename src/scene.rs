@@ -4,7 +4,7 @@ use crate::calendar::{occasion, Date};
 use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
 use crate::moon::{moon, Moon};
-use crate::wildlife::{flock, owl, visitor, Flock, Visitor};
+use crate::wildlife::{flock, loon, owl, visitor, Flock, Loon, Visitor};
 use crate::snow::{loop_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
@@ -182,6 +182,8 @@ pub struct SceneParams {
     pub flock: Option<Flock>,
     /// The fox or deer on the near ground, if there is one.
     pub visitor: Option<Visitor>,
+    /// The loon on the lake, if there is one.
+    pub loon: Option<Loon>,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -272,6 +274,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         moon: None,
         flock: None,
         visitor: None,
+        loon: None,
     }
 }
 
@@ -312,7 +315,7 @@ pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
 /// [`decorate`], only the Realistic look gets it; but it is no occasion, so it
 /// does not follow the occasions setting.
 pub fn add_wildlife(p: &mut SceneParams, on: bool, date: Option<Date>, t: f32) {
-    (p.flock, p.visitor) = (None, None);
+    (p.flock, p.visitor, p.loon) = (None, None, None);
     if !(on && p.realism == Realism::Realistic) {
         return;
     }
@@ -321,6 +324,10 @@ pub fn add_wildlife(p: &mut SceneParams, on: bool, date: Option<Date>, t: f32) {
     let geese = date.and_then(|date| flock(t, occasion(date).geese_per_hour, p.seed));
     p.flock = geese.or_else(|| owl(t, OWLS_PER_HOUR, p.seed).map(Flock::from));
     p.visitor = visitor(t, VISITORS_PER_HOUR, p.seed);
+    // A loon needs a lake, and the ice off it (so a date to say so).
+    if let (Horizon::Lake, Some(date)) = (p.horizon, date) {
+        p.loon = loon(t, occasion(date).loons_per_hour, p.seed);
+    }
 }
 
 /// How often, on average, an owl glides over and a fox or deer walks across:
@@ -405,6 +412,26 @@ mod tests {
         // An owl is one bird; a flock of geese is never an owl.
         for f in day(true, april, real).into_iter().flatten() {
             assert_eq!(f.owl, f.count == 1, "{f:?}");
+        }
+    }
+
+    #[test]
+    fn a_loon_floats_only_on_a_lake_in_season_when_wildlife_is_on_and_realistic() {
+        let seen = |on, date, realism, horizon| {
+            (0..2000).any(|i| {
+                let mut p = scene_params(&Config { realism, horizon, ..cfg() }, 0.0, 4);
+                add_wildlife(&mut p, on, date, i as f32 * 43.0);
+                p.loon.is_some()
+            })
+        };
+        let (real, july) = (Realism::Realistic, Some(Date { month: 7, day: 15 }));
+        assert!(seen(true, july, real, Horizon::Lake));
+        assert!(!seen(false, july, real, Horizon::Lake), "switched off");
+        assert!(!seen(true, None, real, Horizon::Lake), "no date, no season");
+        assert!(!seen(true, Some(Date { month: 1, day: 15 }), real, Horizon::Lake), "frozen");
+        assert!(!seen(true, july, Realism::Efficient, Horizon::Lake), "Efficient draws none");
+        for horizon in [Horizon::Pines, Horizon::Mountains, Horizon::Flat, Horizon::Forest] {
+            assert!(!seen(true, july, real, horizon), "{horizon:?} has no water");
         }
     }
 

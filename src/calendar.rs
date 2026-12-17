@@ -29,6 +29,8 @@ pub struct Occasion {
     pub halloween: f32,
     /// Flocks of geese crossing the sky per hour, on average, on each screen.
     pub geese_per_hour: f32,
+    /// Loons crossing a lake per hour, on average (zero while the ice is on).
+    pub loons_per_hour: f32,
 }
 
 impl Occasion {
@@ -43,6 +45,7 @@ impl Occasion {
         fireflies: 0.0,
         halloween: 0.0,
         geese_per_hour: 0.0,
+        loons_per_hour: 0.0,
     };
 }
 
@@ -152,6 +155,17 @@ fn geese(date: Date) -> f32 {
     rate
 }
 
+/// Loons stay on the northern lakes from the ice going out to its return:
+/// arriving over 25 April to 20 May, all summer, and leaving over 15 September
+/// to 20 October, at their busiest 1.5 a pass an hour.
+fn loons(date: Date) -> f32 {
+    let today = f32::from(day_of_year(date));
+    let day = |month, day| f32::from(day_of_year(Date { month, day }));
+    let arriving = ((today - day(4, 25)) / (day(5, 20) - day(4, 25))).clamp(0.0, 1.0);
+    let leaving = ((day(10, 20) - today) / (day(10, 20) - day(9, 15))).clamp(0.0, 1.0);
+    1.5 * arriving.min(leaving)
+}
+
 /// The occasion on `date`.
 pub fn occasion(date: Date) -> Occasion {
     let (fireworks_per_minute, burst_radius) = fireworks(date);
@@ -165,6 +179,7 @@ pub fn occasion(date: Date) -> Occasion {
         fireflies: fireflies(date),
         halloween: halloween(date),
         geese_per_hour: geese(date),
+        loons_per_hour: loons(date),
     }
 }
 
@@ -302,6 +317,31 @@ mod tests {
             last = now;
         }
         assert!(on(9, 25).geese_per_hour > 0.0 && on(10, 30).geese_per_hour > 0.0);
+    }
+
+    #[test]
+    fn loons_are_on_the_lakes_from_spring_to_autumn() {
+        for (m, d) in [(1, 15), (2, 10), (3, 30), (4, 20), (11, 1), (11, 30), (12, 25)] {
+            assert_eq!(on(m, d).loons_per_hour, 0.0, "{m}-{d}");
+        }
+        for (m, d) in [(5, 25), (6, 15), (7, 20), (8, 31), (9, 14)] {
+            assert!(close(on(m, d).loons_per_hour, 1.5), "{m}-{d}: {}", on(m, d).loons_per_hour);
+        }
+        // They arrive over a few weeks after the ice goes out, and leave over
+        // a few before it comes back.
+        let mut last = 0.0;
+        for (m, d) in (21..=30).map(|d| (4, d)).chain((1..=20).map(|d| (5, d))) {
+            let now = on(m, d).loons_per_hour;
+            assert!(now >= last, "{m}-{d}: {now} after {last}");
+            last = now;
+        }
+        assert!(on(5, 5).loons_per_hour > 0.0 && on(5, 5).loons_per_hour < 1.5);
+        for (m, d) in (15..=30).map(|d| (9, d)).chain((1..=25).map(|d| (10, d))) {
+            let now = on(m, d).loons_per_hour;
+            assert!(now <= last, "{m}-{d}: {now} after {last}");
+            last = now;
+        }
+        assert!(on(10, 5).loons_per_hour > 0.0 && on(10, 5).loons_per_hour < 1.5);
     }
 
     #[test]

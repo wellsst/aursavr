@@ -8,8 +8,9 @@
 //!
 //! Usage: cargo run --release --example bench -- [seconds] [fps] [scale] [WxH ...]
 //! Defaults: 30 s, 30 fps, scale 0.5, targets 3440x1440 and 1920x1080.
-//! `AURSAVR_SCENE=geese|owl|deer|fox` holds that animal in the picture (the
-//! wildlife is otherwise on its natural schedule).
+//! `AURSAVR_SCENE=geese|owl|deer|fox|loon` holds that animal in the picture.
+//! Without it only the geese appear, by `AURSAVR_DATE`; the owl, the walkers
+//! and the loon are shown only when asked for.
 
 use aursavr::config::Config;
 use aursavr::frame::budgeted_scale;
@@ -135,6 +136,7 @@ fn main() {
                 params.flock = None;
             }
             params.visitor = None;
+            params.loon = None;
             // AURSAVR_SCENE=geese|owl|deer|fox holds that animal in the picture.
             if let Some(what) = forced.as_deref() {
                 use aursavr::wildlife::{Beast, Flock, Visitor};
@@ -145,6 +147,10 @@ fn main() {
                     "owl" => params.flock = Some(flock(1, 0.047, true)),
                     "deer" => params.visitor = Some(walker(Beast::Deer, 0.05)),
                     "fox" => params.visitor = Some(walker(Beast::Fox, 0.024)),
+                    "loon" if params.horizon == aursavr::scene::Horizon::Lake => {
+                        let (x, y) = (0.1, 0.12);
+                        params.loon = Some(aursavr::wildlife::Loon { x, y, dir: 1.0, size: 0.05, sunk: 0.0, ring_x: x, ring: 2.0 });
+                    }
                     _ => {}
                 }
             }

@@ -31,6 +31,9 @@
 //! - `AURSAVR_OWL=1` puts an owl in the sky; `AURSAVR_DEER=1` or
 //!   `AURSAVR_FOX=1` stands one on the near ground (at `AURSAVR_VISITOR_X`, a
 //!   fraction of the width from the middle).
+//! - `AURSAVR_LOON=<y>[,<sunk>]` floats a loon on the lake's water (waterline
+//!   at that height in screen heights, about 0.07 to 0.15; `sunk` 0 afloat to 1
+//!   gone, which leaves its ring); `AURSAVR_LOON_X` places it.
 //! - `AURSAVR_GEESE=1` puts a flock of geese in the sky (and `AURSAVR_DATE`
 //!   in April or October lets them out on their own, now and then).
 //! - `AURSAVR_SRGB=1` renders into an sRGB target, as the saver's surface may
@@ -173,6 +176,14 @@ fn main() {
     };
     let visitor_x: f32 =
         std::env::var("AURSAVR_VISITOR_X").ok().and_then(|v| v.parse().ok()).unwrap_or(-0.15);
+    // AURSAVR_LOON=<y>[,<sunk>] floats a loon on the lake at that height of
+    // waterline (screen heights), at AURSAVR_LOON_X (default 0.1).
+    let forced_loon: Option<(f32, f32)> = std::env::var("AURSAVR_LOON").ok().and_then(|v| {
+        let mut it = v.split(',').map(|n| n.trim().parse::<f32>().ok());
+        Some((it.next()??, it.next().flatten().unwrap_or(0.0)))
+    });
+    let loon_x: f32 =
+        std::env::var("AURSAVR_LOON_X").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
     let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
     let forced_meteor = (std::env::var("AURSAVR_METEOR").as_deref() == Ok("1")).then_some(
         aursavr::meteor::Meteor {
@@ -238,6 +249,7 @@ fn main() {
             moon: None,
             flock: None,
             visitor: None,
+            loon: None,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         aursavr::scene::add_moon(&mut params, true, moon);
@@ -248,6 +260,7 @@ fn main() {
             params.flock = None;
         }
         params.visitor = None;
+        params.loon = None;
         if let Some(beast) = forced_beast {
             params.visitor = Some(aursavr::wildlife::Visitor {
                 beast,
@@ -266,6 +279,17 @@ fn main() {
                 count: 1,
                 beat: (time * 1.5).fract(),
                 owl: true,
+            });
+        }
+        if let Some((y, sunk)) = forced_loon {
+            params.loon = Some(aursavr::wildlife::Loon {
+                x: loon_x,
+                y,
+                dir: 1.0,
+                size: 0.05,
+                sunk,
+                ring_x: loon_x,
+                ring: if sunk > 0.0 { 0.3 } else { 2.0 },
             });
         }
         if forced_flock {

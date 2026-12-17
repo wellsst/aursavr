@@ -253,6 +253,7 @@ mod tests {
             moon: None,
             flock: None,
             visitor: None,
+            loon: None,
         }
     }
 
