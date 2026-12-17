@@ -34,7 +34,7 @@ const COLUMN_ROWS: u32 = 8;
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (608 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (624 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -72,6 +72,8 @@ struct Uniforms {
     _halloween_pad: [f32; 2],
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
+    /// The moon's place (x, y), radius and phase; radius 0 when there is none.
+    moon_place: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
     bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
@@ -83,6 +85,7 @@ impl Uniforms {
         // Occasions are a Realistic thing: Efficient gets none of them.
         let real = p.realism == Realism::Realistic;
         let meteor = p.meteor.filter(|_| real);
+        let moon = p.moon.filter(|_| real);
         Uniforms {
             palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
             res: [res.0 as f32, res.1 as f32],
@@ -140,6 +143,7 @@ impl Uniforms {
             halloween: if real { p.halloween } else { 0.0 },
             _halloween_pad: [0.0; 2],
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
+            moon_place: moon.map_or([0.0; 4], |m| [m.place[0], m.place[1], m.radius, m.phase]),
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [
                     [b.center[0], b.center[1], b.radius, b.age],
@@ -177,6 +181,7 @@ pub struct Renderer {
     land_blit_pipeline: wgpu::RenderPipeline,
     /// Draws the shooting star over the finished picture.
     meteor_pipeline: wgpu::RenderPipeline,
+    moon_pipeline: wgpu::RenderPipeline,
     /// Draws the firework bursts over it too.
     burst_pipeline: wgpu::RenderPipeline,
     /// Draws the falling snow in front of everything.
@@ -320,6 +325,7 @@ impl Renderer {
         let land_vertex = if srgb { "vs_land_srgb" } else { "vs_land" };
         let land_entry = if srgb { "fs_land_blit_srgb" } else { "fs_land_blit" };
         let meteor_entry = if srgb { "fs_meteor_srgb" } else { "fs_meteor" };
+        let moon_entry = if srgb { "fs_moon_srgb" } else { "fs_moon" };
         let burst_entry = if srgb { "fs_burst_srgb" } else { "fs_burst" };
         let flake_entry = if srgb { "fs_flake_srgb" } else { "fs_flake" };
         let firefly_entry = if srgb { "fs_firefly_srgb" } else { "fs_firefly" };
@@ -361,6 +367,26 @@ impl Renderer {
                 operation: wgpu::BlendOperation::Add,
             },
         };
+        // The moon's disc is laid over the picture and hides what is behind
+        // it; its halo adds light (a pixel's alpha is how much it hides).
+        let over = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: screen.alpha,
+        };
+        let moon_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_moon",
+            moon_entry,
+            target_format,
+            Some(over),
+            "moon pipeline",
+        );
         let meteor_pipeline = fullscreen_pipeline(
             device,
             &module,
@@ -440,6 +466,7 @@ impl Renderer {
             blit_pipeline,
             land_blit_pipeline,
             meteor_pipeline,
+            moon_pipeline,
             burst_pipeline,
             flake_pipeline,
             firefly_pipeline,
@@ -540,6 +567,10 @@ impl Renderer {
             pass.draw(0..6, 0..1);
             pass.set_pipeline(&self.land_blit_pipeline);
             pass.draw(0..6 * LAND_STRIPS, 0..1);
+            if uniforms.moon_place[2] > 0.0 {
+                pass.set_pipeline(&self.moon_pipeline);
+                pass.draw(0..6, 0..1);
+            }
             if uniforms.meteor_glow > 0.0 {
                 pass.set_pipeline(&self.meteor_pipeline);
                 pass.draw(0..6, 0..1);
@@ -728,9 +759,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_608_bytes() {
+    fn uniform_block_is_624_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 608);
+        assert_eq!(size, 624);
         assert_eq!(size % 16, 0);
     }
 }

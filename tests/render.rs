@@ -1552,3 +1552,114 @@ fn halloween_shows_on_both_formats_and_a_tiny_screen_but_not_in_efficient() {
     let spooky = SceneParams { window: 0.7, halloween: 1.0, loop_clock: 0.3, ..plain };
     assert!(render(&gpu, &mut renderer, &plain) == render(&gpu, &mut renderer, &spooky));
 }
+
+// ---- the moon ----------------------------------------------------------
+
+fn a_moon(phase: f32) -> aursavr::moon::Moon {
+    aursavr::moon::Moon { phase, place: [0.0, 0.75], radius: 0.022 }
+}
+
+/// The pixel (x, y) of the moon's centre on a `size` screen with no camera.
+fn moon_pixel(m: &aursavr::moon::Moon, size: (u32, u32)) -> (i32, i32) {
+    (
+        ((0.5 + m.place[0]) * size.0 as f32) as i32,
+        ((1.0 - m.place[1]) * size.1 as f32) as i32,
+    )
+}
+
+/// The summed brightness of the pixels in a box, `x0..x1` by `y0..y1`.
+fn box_luma(px: &[u8], width: u32, (x0, x1): (i32, i32), (y0, y1): (i32, i32)) -> u32 {
+    let mut sum = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = ((y as u32 * width + x as u32) * 4) as usize;
+            sum += luma(&px[i..i + 4]);
+        }
+    }
+    sum
+}
+
+#[test]
+fn a_full_moon_lights_the_sky_and_leaves_the_land_alone() {
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (640u32, 360u32);
+        let base = realistic(Horizon::Forest);
+        let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+        let without = shot(&base);
+        let moon = a_moon(0.5);
+        let with = shot(&SceneParams { moon: Some(moon), ..base });
+        let lit = changed_pixels(&without, &with);
+        assert!(lit > 150, "{format:?}: the moon hardly shows ({lit} pixels)");
+        let (cx, cy) = moon_pixel(&moon, size);
+        let i = ((cy as u32 * size.0 + cx as u32) * 4) as usize;
+        assert!(luma(&with[i..i + 4]) > 450, "{format:?}: the full disc is dim: {:?}", &with[i..i + 4]);
+        assert!(land_rows(&without, size) == land_rows(&with, size), "the moon reaches the land");
+    }
+}
+
+#[test]
+fn a_waxing_moon_is_lit_on_its_right_and_a_waning_one_on_its_left() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let base = realistic(Horizon::Forest);
+    for (phase, right_is_brighter) in [(0.25, true), (0.75, false)] {
+        let moon = a_moon(phase);
+        let p = SceneParams { moon: Some(moon), ..base };
+        let px = scene(&gpu, &mut renderer, &p, size);
+        let (cx, cy) = moon_pixel(&moon, size);
+        let r = (moon.radius * size.1 as f32) as i32;
+        let rows = (cy - r / 2, cy + r / 2);
+        let left = box_luma(&px, size.0, (cx - r + 2, cx - 2), rows);
+        let right = box_luma(&px, size.0, (cx + 2, cx + r - 2), rows);
+        let (bright, dim) = if right_is_brighter { (right, left) } else { (left, right) };
+        // (The glow lies over the dark side too, so it is not black.)
+        assert!(bright > 2 * dim, "phase {phase}: bright side {bright}, dim side {dim}");
+    }
+}
+
+#[test]
+fn the_moon_moves_with_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = SceneParams { moon: Some(a_moon(0.5)), ..realistic(Horizon::Forest) };
+    // The brightest column: where the disc's middle is.
+    let column = |px: &[u8]| {
+        (0..size.0)
+            .max_by_key(|&x| {
+                (0..size.1 / 2).map(|y| luma(&px[((y * size.0 + x) * 4) as usize..][..4])).sum::<u32>()
+            })
+            .unwrap()
+    };
+    let still = column(&scene(&gpu, &mut renderer, &base, size));
+    let drifted = column(&scene(&gpu, &mut renderer, &SceneParams { camera: [0.05, 0.0], ..base }, size));
+    // The camera moved right by 0.05 screen heights (18 px): the sky, and
+    // the moon in it, go left.
+    assert!(still.abs_diff(320) <= 2, "the moon is at column {still}");
+    assert!((14..=22).contains(&(still - drifted)), "moved from {still} to {drifted}");
+}
+
+#[test]
+fn the_land_hides_the_moon_and_efficient_draws_none() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    // Sunk into the land and the lake: its halo may light the sky above, but
+    // the disc and everything under the ground's top must stay unlit.
+    let low = aursavr::moon::Moon { place: [0.0, 0.02], ..a_moon(0.5) };
+    for hz in [Horizon::Forest, Horizon::Lake] {
+        let base = realistic(hz);
+        let without = scene(&gpu, &mut renderer, &base, size);
+        let with = scene(&gpu, &mut renderer, &SceneParams { moon: Some(low), ..base }, size);
+        let bottom = (size.0 * size.1 * 4 * 9 / 100) as usize; // the lowest 9% of rows
+        let start = without.len() - bottom;
+        assert!(without[start..] == with[start..], "{hz:?}: the moon shows through the land");
+    }
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Pines) };
+    let without = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { moon: Some(a_moon(0.5)), ..efficient }, size);
+    assert!(without == with, "the Efficient look drew a moon");
+}

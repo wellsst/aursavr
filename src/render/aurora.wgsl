@@ -67,6 +67,7 @@ struct Uniforms {
     halloween_pad0: f32,
     halloween_pad1: f32,
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
+    moon_place: vec4<f32>,   // x (a fraction of the width), y, radius, phase; radius 0 for none
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -1775,6 +1776,110 @@ fn fs_meteor(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_meteor_srgb(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(meteor_pixel(in.uv), vec3<f32>(2.2)), 1.0);
+}
+
+// ---- the moon --------------------------------------------------------
+//
+// Its own small draw over the finished picture, like the shooting star, and
+// only while it shows. It hangs at a fixed place in the sky, so it drifts with
+// the stars (see sky_pos). The disc is laid over the picture, so its dark side
+// hides the stars and the aurora behind it as the real moon does; the halo is
+// light, added to what is there. (The output is premultiplied: the colour is
+// the light to add and the alpha how much of the picture the disc hides.)
+
+// The quad reaches this many radii from the centre: far enough for the halo
+// to have faded away.
+const MOON_REACH: f32 = 9.0;
+// How bright the lit face is, as light before the tone map.
+const MOON_LIGHT: f32 = 1.8;
+
+// Where the moon's centre is on the screen, in screen heights, and its
+// radius: the inverse of sky_pos.
+fn moon_zoom() -> f32 {
+    return 1.0 - 0.04 * u.camera.y;
+}
+
+fn moon_center() -> vec2<f32> {
+    let aspect = u.res.x / u.res.y;
+    let s = vec2<f32>(u.moon_place.x * aspect, u.moon_place.y);
+    return vec2<f32>((s.x - u.camera.x) / moon_zoom(), (s.y - u.camera.y * 0.3) / moon_zoom());
+}
+
+fn moon_radius() -> f32 {
+    return u.moon_place.z / moon_zoom();
+}
+
+@vertex
+fn vs_moon(@builtin(vertex_index) i: u32) -> VsOut {
+    let aspect = u.res.x / u.res.y;
+    let reach = moon_radius() * MOON_REACH;
+    let k = band_corner(i);
+    let p = moon_center()
+        + vec2<f32>(select(-reach, reach, (k & 1u) == 1u), select(-reach, reach, (k >> 1u) == 1u));
+    var out: VsOut;
+    out.uv = vec2<f32>(p.x / aspect + 0.5, 1.0 - p.y);
+    out.pos = vec4<f32>(out.uv.x * 2.0 - 1.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// How much of the face a dark sea covers at `d`, the position on the disc in
+// radii from its centre (x right, y up), as the northern hemisphere sees it.
+fn moon_sea(d: vec2<f32>) -> f32 {
+    var dark = 0.0;
+    dark += exp(-dot(d - vec2<f32>(-0.28, 0.36), d - vec2<f32>(-0.28, 0.36)) / 0.09);
+    dark += exp(-dot(d - vec2<f32>(0.10, 0.40), d - vec2<f32>(0.10, 0.40)) / 0.025);
+    dark += exp(-dot(d - vec2<f32>(0.30, 0.14), d - vec2<f32>(0.30, 0.14)) / 0.035);
+    dark += exp(-dot(d - vec2<f32>(0.52, -0.10), d - vec2<f32>(0.52, -0.10)) / 0.02);
+    dark += exp(-dot(d - vec2<f32>(-0.55, 0.05), d - vec2<f32>(-0.55, 0.05)) / 0.08);
+    dark += exp(-dot(d - vec2<f32>(-0.28, -0.36), d - vec2<f32>(-0.28, -0.36)) / 0.04);
+    return min(dark, 1.0);
+}
+
+// The picture's light and, in w, how much of the picture the moon hides.
+fn moon_pixel(uv: vec2<f32>) -> vec4<f32> {
+    let p = screen_pos(uv);
+    let dims = textureDimensions(land_cols);
+    let px = (u.res.x / u.res.y) / f32(dims.x);
+    if (land_hides(uv, p, px)) {
+        return vec4<f32>(0.0);
+    }
+    let radius = moon_radius();
+    let d = (p - moon_center()) / radius;
+    let dist = length(d);
+    let cover = clamp((1.0 - dist) * radius / px + 0.5, 0.0, 1.0);
+
+    // Which way the sun lights it: from the right while it waxes.
+    let angle = 6.2831853 * u.moon_place.w;
+    let sun = vec3<f32>(sin(angle), 0.0, -cos(angle));
+    let face = vec3<f32>(d, sqrt(max(1.0 - dist * dist, 0.0)));
+    let lit = smoothstep(-0.02, 0.10, dot(face, sun));
+    let share = 0.5 - 0.5 * cos(angle);
+
+    var light = vec3<f32>(0.0);
+    // The halo, brighter the fuller the moon, gone by the quad's edge.
+    let beyond = max(dist - 1.0, 0.0);
+    let fade = 1.0 - smoothstep(0.0, MOON_REACH, dist);
+    let halo = share * (0.20 * exp(-1.3 * beyond) + 0.03) * fade * fade;
+    // (It lies over the dark side of the disc too, so that side does not
+    // stand out as a hole in the glow.)
+    light += vec3<f32>(0.70, 0.80, 1.0) * halo;
+    // The disc: pale, with dark seas, its unlit part only faintly there.
+    let albedo = 1.0 - 0.34 * moon_sea(d);
+    let face_light = vec3<f32>(1.0, 0.96, 0.88) * (MOON_LIGHT * albedo * lit)
+        + vec3<f32>(0.008, 0.012, 0.028) * (1.0 - lit);
+    light += face_light * cover;
+    return vec4<f32>(encode(light), cover);
+}
+
+@fragment
+fn fs_moon(in: VsOut) -> @location(0) vec4<f32> {
+    return moon_pixel(in.uv);
+}
+
+@fragment
+fn fs_moon_srgb(in: VsOut) -> @location(0) vec4<f32> {
+    let m = moon_pixel(in.uv);
+    return vec4<f32>(pow(m.rgb, vec3<f32>(2.2)), m.a);
 }
 
 // ---- fireworks -------------------------------------------------------

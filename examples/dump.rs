@@ -25,6 +25,9 @@
 //!   time.
 //! - `AURSAVR_DATE=MM-DD` dresses the Realistic look for that day, and
 //!   `AURSAVR_METEOR=1` puts a shooting star in the sky.
+//! - `AURSAVR_MOON=<0..1>` hangs the moon at that phase (0 new, 0.25 first
+//!   quarter, 0.5 full, 0.75 last quarter); without it there is none. The
+//!   bench takes it too.
 //! - `AURSAVR_FIREWORKS=1` sets off three big firework bursts, caught young,
 //!   half-way and fading.
 //! - `AURSAVR_SNOW=<0..1>` lays that much snow and makes it snow heavily, the
