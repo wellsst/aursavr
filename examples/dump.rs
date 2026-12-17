@@ -28,6 +28,8 @@
 //! - `AURSAVR_MOON=<0..1>` hangs the moon at that phase (0 new, 0.25 first
 //!   quarter, 0.5 full, 0.75 last quarter); without it there is none. The
 //!   bench takes it too.
+//! - `AURSAVR_SRGB=1` renders into an sRGB target, as the saver's surface may
+//!   be, instead of a plain one (the colours differ a little between them).
 //! - `AURSAVR_FIREWORKS=1` sets off three big firework bursts, caught young,
 //!   half-way and fading.
 //! - `AURSAVR_SNOW=<0..1>` lays that much snow and makes it snow heavily, the
@@ -69,7 +71,13 @@ fn main() {
     }))
     .expect("request_device failed");
 
-    let format = wgpu::TextureFormat::Rgba8Unorm;
+    // The saver draws into whichever 8-bit format its surface offers first,
+    // which is often an sRGB one: AURSAVR_SRGB=1 renders into that.
+    let format = if std::env::var("AURSAVR_SRGB").as_deref() == Ok("1") {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    };
     let mut renderer = Renderer::new(&device, &queue, format);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("dump target"),

@@ -84,7 +84,8 @@ pub fn moon(phase: f32, seed: u32) -> Option<Moon> {
 mod tests {
     use super::*;
 
-    /// Published new and full moons (USNO, to the minute, universal time):
+    /// Published new and full moons (USNO, to the minute; the page gave no time
+    /// zone, and the tests only need them to within a day):
     /// year, month, day, hour, minute, and whether it is the full moon.
     const MOONS: [(i32, u8, u8, u8, u8, bool); 24] = [
         (2000, 1, 6, 18, 14, false),

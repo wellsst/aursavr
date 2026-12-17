@@ -1786,6 +1786,8 @@ fn fs_meteor_srgb(in: VsOut) -> @location(0) vec4<f32> {
 // hides the stars and the aurora behind it as the real moon does; the halo is
 // light, added to what is there. (The output is premultiplied: the colour is
 // the light to add and the alpha how much of the picture the disc hides.)
+// The unlit side hides only half, so the aurora, which lies in front of the
+// moon, shows through it.
 
 // The quad reaches this many radii from the centre: far enough for the halo
 // to have faded away.
@@ -1867,8 +1869,12 @@ fn moon_pixel(uv: vec2<f32>) -> vec4<f32> {
     let albedo = 1.0 - 0.34 * moon_sea(d);
     let face_light = vec3<f32>(1.0, 0.96, 0.88) * (MOON_LIGHT * albedo * lit)
         + vec3<f32>(0.008, 0.012, 0.028) * (1.0 - lit);
-    light += face_light * cover;
-    return vec4<f32>(encode(light), cover);
+    // The aurora lies in front of the moon, so the unlit side only half hides
+    // what is behind it (it still dims the stars there); the lit side hides
+    // all of it.
+    let hides = cover * mix(0.5, 1.0, lit);
+    light += face_light * hides;
+    return vec4<f32>(encode(light), hides);
 }
 
 @fragment
