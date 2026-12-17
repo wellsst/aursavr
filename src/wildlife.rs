@@ -136,8 +136,9 @@ impl From<Owl> for Flock {
 /// whole screen.
 const WALK_SLOT: f64 = 600.0;
 /// How far from the middle (in screen widths) a walker comes in and goes out:
-/// beyond the edges, so that it never appears from nowhere.
-const WALK_REACH: f64 = 0.62;
+/// beyond the edges, so that it never appears from nowhere, even on a screen
+/// held upright (a deer is about 0.2 widths long on one 9:16).
+const WALK_REACH: f64 = 0.75;
 
 /// The fox or deer on the ground at wall-clock time `t` seconds, if any, with
 /// `per_hour` of them on average. A deer crosses in two to three minutes, a
@@ -154,8 +155,8 @@ pub fn visitor(t: f32, per_hour: f32, seed: u32) -> Option<Visitor> {
     }
     let beast = if unit(2) < 0.5 { Beast::Fox } else { Beast::Deer };
     let (life, size, strides) = match beast {
-        Beast::Fox => (70.0 + 40.0 * unit(3), 0.021 + 0.004 * unit(4), 1.3),
-        Beast::Deer => (140.0 + 60.0 * unit(3), 0.045 + 0.01 * unit(4), 0.9),
+        Beast::Fox => (70.0 + 40.0 * unit(3), 0.021 + 0.004 * unit(4), 1.9),
+        Beast::Deer => (140.0 + 60.0 * unit(3), 0.045 + 0.01 * unit(4), 0.85),
     };
     let age = t - slot * WALK_SLOT - unit(5) * (WALK_SLOT - life);
     if !(0.0..life).contains(&age) {
@@ -334,7 +335,7 @@ mod tests {
                 }
             }
             // It comes in beyond one edge and goes out beyond the other.
-            assert!(first.x * first.dir < -0.55 && last.x * first.dir > 0.55, "{first:?} {last:?}");
+            assert!(first.x * first.dir < -0.7 && last.x * first.dir > 0.7, "{first:?} {last:?}");
         };
         for i in 0..144_000 {
             match visitor(i as f32 * 0.5, 6.0, 9) {

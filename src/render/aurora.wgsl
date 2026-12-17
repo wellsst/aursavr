@@ -2089,10 +2089,10 @@ fn fox_sd(q: vec2<f32>, stride: f32) -> f32 {
     let t = q - vec2<f32>(-0.58, 0.46);
     let tilt = vec2<f32>(0.9553 * t.x + 0.2955 * t.y, -0.2955 * t.x + 0.9553 * t.y);
     d = min(d, sd_ellipse(tilt, vec2<f32>(0.0), vec2<f32>(0.30, 0.085)));
-    d = min(d, leg(q, -0.20, 0.42, 0.0, stride, 0.09, 0.026));
-    d = min(d, leg(q, -0.12, 0.42, 0.5, stride, 0.09, 0.026));
-    d = min(d, leg(q, 0.17, 0.42, 0.5, stride, 0.09, 0.026));
-    d = min(d, leg(q, 0.25, 0.42, 0.0, stride, 0.09, 0.026));
+    d = min(d, leg(q, -0.20, 0.42, 0.0, stride, 0.15, 0.026));
+    d = min(d, leg(q, -0.12, 0.42, 0.5, stride, 0.15, 0.026));
+    d = min(d, leg(q, 0.17, 0.42, 0.5, stride, 0.15, 0.026));
+    d = min(d, leg(q, 0.25, 0.42, 0.0, stride, 0.15, 0.026));
     return d;
 }
 

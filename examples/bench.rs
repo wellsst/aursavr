@@ -130,6 +130,11 @@ fn main() {
             decorate(&mut params, cfg.occasions, date, t);
             aursavr::scene::add_moon(&mut params, cfg.moon, moon);
             aursavr::scene::add_wildlife(&mut params, cfg.wildlife, date, t);
+            // As in the dump: only geese (by date) come out on their own.
+            if params.flock.is_some_and(|f| f.owl) {
+                params.flock = None;
+            }
+            params.visitor = None;
             // AURSAVR_SCENE=geese|owl|deer|fox holds that animal in the picture.
             if let Some(what) = forced.as_deref() {
                 use aursavr::wildlife::{Beast, Flock, Visitor};

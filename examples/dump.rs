@@ -159,7 +159,7 @@ fn main() {
     // it there is none, so a dump is the same on any night.
     // AURSAVR_GEESE=1 puts a flock of seven mid-way across the sky.
     let forced_flock = std::env::var("AURSAVR_GEESE").as_deref() == Ok("1");
-    // AURSAVR_OWL=1 puts an owl mid-way across the sky (and wins over geese).
+    // AURSAVR_OWL=1 puts an owl mid-way across the sky (geese win if both).
     let forced_owl = std::env::var("AURSAVR_OWL").as_deref() == Ok("1");
     // AURSAVR_DEER=1 or AURSAVR_FOX=1 stands one on the near ground, at
     // AURSAVR_VISITOR_X (a fraction of the width from the middle, default -0.15).
@@ -242,13 +242,19 @@ fn main() {
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         aursavr::scene::add_moon(&mut params, true, moon);
         aursavr::scene::add_wildlife(&mut params, true, date, time);
+        // Geese come out on their own with a date; an owl and the walkers fly
+        // and walk all year, so a dump shows them only when asked.
+        if params.flock.is_some_and(|f| f.owl) {
+            params.flock = None;
+        }
+        params.visitor = None;
         if let Some(beast) = forced_beast {
             params.visitor = Some(aursavr::wildlife::Visitor {
                 beast,
                 x: visitor_x,
                 dir: 1.0,
                 size: if beast == aursavr::wildlife::Beast::Deer { 0.05 } else { 0.024 },
-                gait: 0.15,
+                gait: (time * 0.9).fract(),
             });
         }
         if forced_owl {
@@ -258,7 +264,7 @@ fn main() {
                 progress: 0.5,
                 size: 0.047,
                 count: 1,
-                beat: (time * 0.37).fract(),
+                beat: (time * 1.5).fract(),
                 owl: true,
             });
         }
