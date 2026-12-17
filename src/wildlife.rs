@@ -22,6 +22,9 @@ pub struct Flock {
     pub count: u32,
     /// Where the wings are in their beat, 0..1.
     pub beat: f32,
+    /// Whether this is an owl (one bird, `count == 1`, with broad wings and
+    /// a slow beat) and not geese.
+    pub owl: bool,
 }
 
 /// An owl gliding across the sky, as it is at this moment.
@@ -90,6 +93,7 @@ pub fn flock(t: f32, per_hour: f32, seed: u32) -> Option<Flock> {
         size: (0.011 + 0.004 * unit(7)) as f32,
         count: 5 + (unit(8) * 5.0) as u32,
         beat: ((age * beats_per_second).fract()) as f32,
+        owl: false,
     })
 }
 
@@ -116,9 +120,16 @@ pub fn owl(t: f32, per_hour: f32, seed: u32) -> Option<Owl> {
         y: (0.38 + 0.24 * unit(5)) as f32,
         dir: if unit(6) < 0.5 { -1.0 } else { 1.0 },
         progress: (age / life) as f32,
-        size: (0.03 + 0.01 * unit(7)) as f32,
+        size: (0.042 + 0.01 * unit(7)) as f32,
         beat: (age * beats_per_second).fract() as f32,
     })
+}
+
+impl From<Owl> for Flock {
+    /// An owl is drawn as a flock of one, with the owl's own wings.
+    fn from(o: Owl) -> Flock {
+        Flock { y: o.y, dir: o.dir, progress: o.progress, size: o.size, count: 1, beat: o.beat, owl: true }
+    }
 }
 
 /// A walker's slot is longer than a flock's, to hold a slow walk across the
@@ -284,7 +295,7 @@ mod tests {
                     }
                     assert!((0.38..=0.62).contains(&o.y), "y {}", o.y);
                     assert!(o.dir == 1.0 || o.dir == -1.0);
-                    assert!((0.03..=0.04).contains(&o.size), "size {}", o.size);
+                    assert!((0.042..=0.052).contains(&o.size), "size {}", o.size);
                     assert!((0.0..1.0).contains(&o.beat));
                     run += 0.5;
                     last = Some(o);

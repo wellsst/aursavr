@@ -4,7 +4,7 @@ use crate::calendar::{occasion, Date};
 use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
 use crate::moon::{moon, Moon};
-use crate::wildlife::{flock, Flock};
+use crate::wildlife::{flock, owl, visitor, Flock, Visitor};
 use crate::snow::{loop_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
@@ -180,6 +180,8 @@ pub struct SceneParams {
     /// The flock of geese crossing the sky, if there is one (see
     /// [`add_wildlife`]).
     pub flock: Option<Flock>,
+    /// The fox or deer on the near ground, if there is one.
+    pub visitor: Option<Visitor>,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -269,6 +271,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         loop_clock: 0.0,
         moon: None,
         flock: None,
+        visitor: None,
     }
 }
 
@@ -309,13 +312,21 @@ pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
 /// [`decorate`], only the Realistic look gets it; but it is no occasion, so it
 /// does not follow the occasions setting.
 pub fn add_wildlife(p: &mut SceneParams, on: bool, date: Option<Date>, t: f32) {
-    p.flock = match (on, date, p.realism) {
-        (true, Some(date), Realism::Realistic) => {
-            flock(t, occasion(date).geese_per_hour, p.seed)
-        }
-        _ => None,
-    };
+    (p.flock, p.visitor) = (None, None);
+    if !(on && p.realism == Realism::Realistic) {
+        return;
+    }
+    // Geese by the season (and only with a date); an owl at any time of year,
+    // never in the same moment as geese.
+    let geese = date.and_then(|date| flock(t, occasion(date).geese_per_hour, p.seed));
+    p.flock = geese.or_else(|| owl(t, OWLS_PER_HOUR, p.seed).map(Flock::from));
+    p.visitor = visitor(t, VISITORS_PER_HOUR, p.seed);
 }
+
+/// How often, on average, an owl glides over and a fox or deer walks across:
+/// rarely, so that each is a small event.
+const OWLS_PER_HOUR: f32 = 1.0;
+const VISITORS_PER_HOUR: f32 = 1.5;
 
 #[cfg(test)]
 mod tests {
@@ -353,12 +364,13 @@ mod tests {
     #[test]
     fn wildlife_shows_when_on_in_season_and_realistic() {
         let april = Some(Date { month: 4, day: 5 });
-        // Whether a flock is in the sky at any of 2000 moments over a day.
+        // Whether geese (not the owl, who flies all year) are in the sky at
+        // any of 2000 moments over a day.
         let seen = |on, date, realism, occasions| {
             (0..2000).any(|i| {
                 let mut p = scene_params(&Config { realism, occasions, ..cfg() }, 0.0, 4);
                 add_wildlife(&mut p, on, date, i as f32 * 43.0);
-                p.flock.is_some()
+                p.flock.is_some_and(|f| !f.owl)
             })
         };
         let (real, auto) = (Realism::Realistic, Occasions::Auto);
@@ -369,6 +381,47 @@ mod tests {
         assert!(!seen(true, april, Realism::Efficient, auto), "Efficient draws none");
         // It is no occasion: occasions off does not take it away.
         assert!(seen(true, april, real, Occasions::Off));
+    }
+
+    #[test]
+    fn an_owl_flies_all_year_and_never_with_geese() {
+        let summer = Some(Date { month: 7, day: 15 });
+        let april = Some(Date { month: 4, day: 5 });
+        let day = |on, date, realism| {
+            (0..2000)
+                .map(|i| {
+                    let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 4);
+                    add_wildlife(&mut p, on, date, i as f32 * 43.0);
+                    p.flock
+                })
+                .collect::<Vec<_>>()
+        };
+        let real = Realism::Realistic;
+        let owls = |flocks: &[Option<Flock>]| flocks.iter().flatten().filter(|f| f.owl).count();
+        assert!(owls(&day(true, summer, real)) > 0, "no owl in summer");
+        assert!(owls(&day(true, None, real)) > 0, "an owl needs no date");
+        assert_eq!(owls(&day(false, summer, real)), 0, "switched off");
+        assert_eq!(owls(&day(true, summer, Realism::Efficient)), 0, "Efficient draws none");
+        // An owl is one bird; a flock of geese is never an owl.
+        for f in day(true, april, real).into_iter().flatten() {
+            assert_eq!(f.owl, f.count == 1, "{f:?}");
+        }
+    }
+
+    #[test]
+    fn a_fox_or_deer_walks_when_wildlife_is_on_and_realistic() {
+        let seen = |on, date, realism| {
+            (0..2000).any(|i| {
+                let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 4);
+                add_wildlife(&mut p, on, date, i as f32 * 43.0);
+                p.visitor.is_some()
+            })
+        };
+        let (real, july) = (Realism::Realistic, Some(Date { month: 7, day: 15 }));
+        assert!(seen(true, july, real));
+        assert!(seen(true, None, real), "a walker needs no date");
+        assert!(!seen(false, july, real), "switched off");
+        assert!(!seen(true, july, Realism::Efficient), "Efficient draws none");
     }
 
     #[test]

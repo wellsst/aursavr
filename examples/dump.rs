@@ -28,6 +28,9 @@
 //! - `AURSAVR_MOON=<0..1>` hangs the moon at that phase (0 new, 0.25 first
 //!   quarter, 0.5 full, 0.75 last quarter); without it there is none. The
 //!   bench takes it too.
+//! - `AURSAVR_OWL=1` puts an owl in the sky; `AURSAVR_DEER=1` or
+//!   `AURSAVR_FOX=1` stands one on the near ground (at `AURSAVR_VISITOR_X`, a
+//!   fraction of the width from the middle).
 //! - `AURSAVR_GEESE=1` puts a flock of geese in the sky (and `AURSAVR_DATE`
 //!   in April or October lets them out on their own, now and then).
 //! - `AURSAVR_SRGB=1` renders into an sRGB target, as the saver's surface may
@@ -156,6 +159,20 @@ fn main() {
     // it there is none, so a dump is the same on any night.
     // AURSAVR_GEESE=1 puts a flock of seven mid-way across the sky.
     let forced_flock = std::env::var("AURSAVR_GEESE").as_deref() == Ok("1");
+    // AURSAVR_OWL=1 puts an owl mid-way across the sky (and wins over geese).
+    let forced_owl = std::env::var("AURSAVR_OWL").as_deref() == Ok("1");
+    // AURSAVR_DEER=1 or AURSAVR_FOX=1 stands one on the near ground, at
+    // AURSAVR_VISITOR_X (a fraction of the width from the middle, default -0.15).
+    let forced_beast = match (
+        std::env::var("AURSAVR_DEER").as_deref() == Ok("1"),
+        std::env::var("AURSAVR_FOX").as_deref() == Ok("1"),
+    ) {
+        (true, _) => Some(aursavr::wildlife::Beast::Deer),
+        (_, true) => Some(aursavr::wildlife::Beast::Fox),
+        _ => None,
+    };
+    let visitor_x: f32 =
+        std::env::var("AURSAVR_VISITOR_X").ok().and_then(|v| v.parse().ok()).unwrap_or(-0.15);
     let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
     let forced_meteor = (std::env::var("AURSAVR_METEOR").as_deref() == Ok("1")).then_some(
         aursavr::meteor::Meteor {
@@ -220,10 +237,31 @@ fn main() {
             loop_clock: 0.0,
             moon: None,
             flock: None,
+            visitor: None,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         aursavr::scene::add_moon(&mut params, true, moon);
         aursavr::scene::add_wildlife(&mut params, true, date, time);
+        if let Some(beast) = forced_beast {
+            params.visitor = Some(aursavr::wildlife::Visitor {
+                beast,
+                x: visitor_x,
+                dir: 1.0,
+                size: if beast == aursavr::wildlife::Beast::Deer { 0.05 } else { 0.024 },
+                gait: 0.15,
+            });
+        }
+        if forced_owl {
+            params.flock = Some(aursavr::wildlife::Flock {
+                y: 0.5,
+                dir: 1.0,
+                progress: 0.5,
+                size: 0.047,
+                count: 1,
+                beat: (time * 0.37).fract(),
+                owl: true,
+            });
+        }
         if forced_flock {
             params.flock = Some(aursavr::wildlife::Flock {
                 y: 0.7,
@@ -232,6 +270,7 @@ fn main() {
                 size: 0.013,
                 count: 7,
                 beat: (time * 0.37).fract(),
+                owl: false,
             });
         }
         if forced_meteor.is_some() {

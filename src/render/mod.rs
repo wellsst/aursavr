@@ -34,7 +34,7 @@ const COLUMN_ROWS: u32 = 8;
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (656 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (688 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -78,6 +78,10 @@ struct Uniforms {
     /// 0, 0); count 0 when there is none.
     flock_place: [f32; 4],
     flock_more: [f32; 4],
+    /// The visitor's kind (0 none, 1 fox, 2 deer), x, heading and height,
+    /// then (stride, 0, 0, 0).
+    visitor_place: [f32; 4],
+    visitor_more: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
     bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
@@ -91,6 +95,7 @@ impl Uniforms {
         let meteor = p.meteor.filter(|_| real);
         let moon = p.moon.filter(|_| real);
         let flock = p.flock.filter(|_| real);
+        let visitor = p.visitor.filter(|_| real);
         Uniforms {
             palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
             res: [res.0 as f32, res.1 as f32],
@@ -150,8 +155,16 @@ impl Uniforms {
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             moon_place: moon.map_or([0.0; 4], |m| [m.place[0], m.place[1], m.radius, m.phase]),
             flock_place: flock.map_or([0.0; 4], |f| [f.y, f.dir, f.progress, f.size]),
+            visitor_place: visitor.map_or([0.0; 4], |v| {
+                let kind = match v.beast {
+                    crate::wildlife::Beast::Fox => 1.0,
+                    crate::wildlife::Beast::Deer => 2.0,
+                };
+                [kind, v.x, v.dir, v.size]
+            }),
+            visitor_more: visitor.map_or([0.0; 4], |v| [v.gait, 0.0, 0.0, 0.0]),
             flock_more: flock.map_or([0.0; 4], |f| {
-                [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, 0.0, 0.0]
+                [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, f32::from(f.owl), 0.0]
             }),
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [
@@ -201,6 +214,7 @@ pub struct Renderer {
     pumpkin_pipeline: wgpu::RenderPipeline,
     bat_pipeline: wgpu::RenderPipeline,
     goose_pipeline: wgpu::RenderPipeline,
+    visitor_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     offscreen: Option<Offscreen>,
@@ -342,6 +356,7 @@ impl Renderer {
         let pumpkin_entry = if srgb { "fs_pumpkin_srgb" } else { "fs_pumpkin" };
         let bat_entry = if srgb { "fs_bat_srgb" } else { "fs_bat" };
         let goose_entry = if srgb { "fs_goose_srgb" } else { "fs_goose" };
+        let visitor_entry = if srgb { "fs_visitor_srgb" } else { "fs_visitor" };
         // The upscale draws the sky's part of the picture; a second draw lays
         // the land over its band along the horizon at the target's resolution.
         let blit_pipeline = fullscreen_pipeline(
@@ -439,10 +454,11 @@ impl Renderer {
             "firefly pipeline",
         );
         // Solid things, not light: they cover what is behind them.
-        let [pumpkin_pipeline, bat_pipeline, goose_pipeline] = [
+        let [pumpkin_pipeline, bat_pipeline, goose_pipeline, visitor_pipeline] = [
             ("vs_pumpkin", pumpkin_entry, "pumpkin pipeline"),
             ("vs_bat", bat_entry, "bat pipeline"),
             ("vs_goose", goose_entry, "goose pipeline"),
+            ("vs_visitor", visitor_entry, "visitor pipeline"),
         ]
         .map(|(vertex, fragment, label)| {
             fullscreen_pipeline(
@@ -485,6 +501,7 @@ impl Renderer {
             pumpkin_pipeline,
             bat_pipeline,
             goose_pipeline,
+            visitor_pipeline,
             blit_layout,
             sampler,
             offscreen: None,
@@ -583,6 +600,12 @@ impl Renderer {
             if uniforms.moon_place[2] > 0.0 {
                 pass.set_pipeline(&self.moon_pipeline);
                 pass.draw(0..6, 0..1);
+            }
+            if uniforms.visitor_place[0] > 0.0 {
+                // One copy on the ground it stands on and one on the ground
+                // the foreground is fading to (see vs_visitor).
+                pass.set_pipeline(&self.visitor_pipeline);
+                pass.draw(0..12, 0..1);
             }
             if uniforms.flock_more[0] > 0.0 {
                 pass.set_pipeline(&self.goose_pipeline);
@@ -776,9 +799,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_656_bytes() {
+    fn uniform_block_is_688_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 656);
+        assert_eq!(size, 688);
         assert_eq!(size % 16, 0);
     }
 }

@@ -42,6 +42,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         loop_clock: 0.0,
         moon: None,
         flock: None,
+        visitor: None,
     }
 }
 
@@ -1668,7 +1669,7 @@ fn the_land_hides_the_moon_and_efficient_draws_none() {
 // ---- geese -------------------------------------------------------------
 
 fn a_flock(progress: f32, dir: f32) -> aursavr::wildlife::Flock {
-    aursavr::wildlife::Flock { y: 0.7, dir, progress, size: 0.013, count: 7, beat: 0.2 }
+    aursavr::wildlife::Flock { y: 0.7, dir, progress, size: 0.013, count: 7, beat: 0.2, owl: false }
 }
 
 /// The mean x of the pixels that differ between two pictures, or `None`.
@@ -1733,4 +1734,134 @@ fn a_flock_heads_the_way_it_goes_and_efficient_draws_none() {
     let still = scene(&gpu, &mut renderer, &efficient, size);
     let with = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_flock(0.5, 1.0)), ..efficient }, size);
     assert!(still == with, "the Efficient look drew geese");
+}
+
+// ---- an owl, a fox and a deer ------------------------------------------
+
+fn an_owl(progress: f32) -> aursavr::wildlife::Flock {
+    aursavr::wildlife::Flock { y: 0.5, dir: 1.0, progress, size: 0.047, count: 1, beat: 0.3, owl: true }
+}
+
+#[test]
+fn an_owl_is_one_dark_bird_in_both_formats_and_efficient_draws_none() {
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (1280u32, 720u32);
+        let base = realistic(Horizon::Forest);
+        let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+        let without = shot(&base);
+        let with = shot(&SceneParams { flock: Some(an_owl(0.5)), ..base });
+        let changed = changed_pixels(&without, &with);
+        assert!(changed > 150, "{format:?}: the owl hardly shows ({changed} pixels)");
+        assert!(
+            without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) <= luma(a) + 3),
+            "{format:?}: the owl lit something"
+        );
+        // One bird is smaller than a flock of seven.
+        let flock = shot(&SceneParams { flock: Some(a_flock(0.5, 1.0)), ..base });
+        assert!(changed < changed_pixels(&without, &flock) * 2, "{format:?}: {changed} owl pixels");
+    }
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Pines) };
+    let still = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { flock: Some(an_owl(0.5)), ..efficient }, size);
+    assert!(still == with, "the Efficient look drew an owl");
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    for progress in [0.0, 1.0] {
+        let with = scene(&gpu, &mut renderer, &SceneParams { flock: Some(an_owl(progress)), ..base }, size);
+        assert!(without == with, "an owl on the screen at {progress}");
+    }
+}
+
+fn a_visitor(beast: aursavr::wildlife::Beast, x: f32) -> aursavr::wildlife::Visitor {
+    let size = if beast == aursavr::wildlife::Beast::Deer { 0.05 } else { 0.024 };
+    aursavr::wildlife::Visitor { beast, x, dir: 1.0, size, gait: 0.2 }
+}
+
+#[test]
+fn a_visitor_stands_on_the_ground_in_both_formats_and_never_lights_anything() {
+    use aursavr::wildlife::Beast;
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (1280u32, 720u32);
+        for hz in [Horizon::Pines, Horizon::Forest, Horizon::Lake] {
+            let base = realistic(hz);
+            let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+            let without = shot(&base);
+            for beast in [Beast::Deer, Beast::Fox] {
+                let with = shot(&SceneParams { visitor: Some(a_visitor(beast, 0.0)), ..base });
+                let changed = changed_pixels(&without, &with);
+                assert!(changed > 150, "{format:?} {hz:?} {beast:?}: hardly shows ({changed} pixels)");
+                assert!(
+                    without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) <= luma(a) + 3),
+                    "{format:?} {hz:?} {beast:?}: lit something"
+                );
+                // It stands on the ground: nothing above the land's top changes.
+                assert!(
+                    without[..(size.1 * 2 / 10) as usize * (size.0 * 4) as usize]
+                        == with[..(size.1 * 2 / 10) as usize * (size.0 * 4) as usize],
+                    "{format:?} {hz:?} {beast:?}: reaches the sky"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_visitor_is_off_the_screen_at_either_end_and_efficient_draws_none() {
+    use aursavr::wildlife::Beast;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Pines);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    for x in [-0.62f32, 0.62] {
+        for beast in [Beast::Deer, Beast::Fox] {
+            let with = scene(&gpu, &mut renderer, &SceneParams { visitor: Some(a_visitor(beast, x)), ..base }, size);
+            assert!(without == with, "{beast:?} at {x}: on the screen");
+        }
+    }
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Pines) };
+    let still = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { visitor: Some(a_visitor(Beast::Deer, 0.0)), ..efficient }, size);
+    assert!(still == with, "the Efficient look drew a deer");
+}
+
+/// While the foreground fades from one stretch of ground to the next the
+/// visitor goes with it: it never pops when a fade begins or ends.
+#[test]
+fn a_visitor_does_not_pop_when_the_foreground_fades() {
+    use aursavr::wildlife::Beast;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let base = realistic(Horizon::Pines);
+    let walker = Some(a_visitor(Beast::Deer, 0.0));
+    // Only the visitor's own pixels: the picture with it less the one without.
+    let mut only = |near_from, near_to, near_fade| {
+        let ground = SceneParams { near_from, near_to, near_fade, ..base };
+        let a = scene(&gpu, &mut renderer, &ground, size);
+        let b = scene(&gpu, &mut renderer, &SceneParams { visitor: walker, ..ground }, size);
+        a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(p, q)| luma(p).abs_diff(luma(q))).collect::<Vec<_>>()
+    };
+    let total = |v: &[u32]| v.iter().map(|&x| x as u64).sum::<u64>();
+    let held = only(0.0, 5.0, 0.0);
+    let begun = only(0.0, 5.0, 0.001);
+    let ending = only(0.0, 5.0, 0.999);
+    let arrived = only(5.0, 5.0, 0.0);
+    let quarter = only(0.0, 5.0, 0.25);
+    let middle = only(0.0, 5.0, 0.5);
+    assert!(total(&held) > 5_000, "a deer hardly shows: {}", total(&held));
+    let near = |a: &[u32], b: &[u32]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as u64).sum::<u64>();
+    assert!(near(&held, &begun) * 50 < total(&held), "a pop as the fade begins: {}", near(&held, &begun));
+    assert!(near(&ending, &arrived) * 50 < total(&arrived), "a pop as the fade ends: {}", near(&ending, &arrived));
+    // It goes out on the old ground and comes in on the new one: dimmer a
+    // quarter of the way through, all but gone half-way, never two at once.
+    assert!(total(&quarter) < total(&held) * 3 / 4, "not dimmer at a quarter: {}", total(&quarter));
+    assert!(total(&quarter) > total(&held) / 4, "gone at a quarter: {}", total(&quarter));
+    assert!(total(&middle) * 10 < total(&held), "still there in the middle: {}", total(&middle));
 }

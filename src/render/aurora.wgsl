@@ -70,6 +70,8 @@ struct Uniforms {
     moon_place: vec4<f32>,   // x (a fraction of the width), y, radius, phase; radius 0 for none
     flock_place: vec4<f32>,  // the geese's height, heading, progress across the sky, wingspan
     flock_more: vec4<f32>,   // how many geese (0 for none), where their wings are in the beat
+    visitor_place: vec4<f32>, // 0 none, 1 fox, 2 deer; x (a fraction of the width), heading, height
+    visitor_more: vec4<f32>,  // where its legs are in their stride
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -1922,7 +1924,10 @@ fn vs_goose(@builtin(vertex_index) i: u32) -> GooseOut {
     let centre = lead
         + vec2<f32>(-dir * rank * 1.5 * wingspan, side * rank * 0.9 * wingspan)
         + jitter * 0.5 * wingspan;
-    let beat = sin(6.2831853 * (u.flock_more.y + 0.12 * hash2(vec2<i32>(i32(n), 3), 7001u)));
+    // (An owl beats its wings in bursts, three times in its crossing, and
+    // glides between.)
+    let rests = select(1.0, smoothstep(-0.2, 0.5, sin(6.2831853 * 3.0 * u.flock_place.z)), u.flock_more.z > 0.5);
+    let beat = rests * sin(6.2831853 * (u.flock_more.y + 0.12 * hash2(vec2<i32>(i32(n), 3), 7001u)));
     let half = max(0.5 * wingspan, 2.0 * u.target_px);
 
     let k = band_corner(i % 6u);
@@ -1935,8 +1940,33 @@ fn vs_goose(@builtin(vertex_index) i: u32) -> GooseOut {
     return out;
 }
 
+// An owl: broad rounded wings, a round head toward where it is going and a
+// short tail.
+fn owl_pixel(in: GooseOut, srgb: bool) -> vec4<f32> {
+    let px = in.look.x;
+    let heading = u.flock_place.y;
+    let x = abs(in.at.x);
+    let arm = (0.05 + 0.5 * in.look.y) * x - 0.15 * x * x;
+    let thick = 0.11 * sqrt(clamp(1.0 - 0.85 * x * x, 0.0, 1.0)) + 0.02;
+    let wing = (1.0 - smoothstep(-px, px, abs(in.at.y - arm) - thick))
+        * (1.0 - smoothstep(-px, px, x - 1.0));
+    let q = vec2<f32>(in.at.x * heading, in.at.y);
+    let body = 1.0 - smoothstep(-px, px, (length(q / vec2<f32>(0.26, 0.16)) - 1.0) * 0.16);
+    let head = 1.0 - smoothstep(-px, px, length(q - vec2<f32>(0.3, 0.04)) - 0.15);
+    let tail = 1.0 - smoothstep(-px, px, (length((q - vec2<f32>(-0.38, 0.0)) / vec2<f32>(0.2, 0.09)) - 1.0) * 0.09);
+    var c = vec3<f32>(0.02, 0.025, 0.04);
+    if (srgb) {
+        c = pow(c, vec3<f32>(2.2));
+    }
+    let cover = max(max(wing, body), max(head, tail)) * 0.92 * in.look.z;
+    return vec4<f32>(c * cover, cover);
+}
+
 // A dark body and two arched wings that lift and fall.
 fn goose_pixel(in: GooseOut, srgb: bool) -> vec4<f32> {
+    if (u.flock_more.z > 0.5) {
+        return owl_pixel(in, srgb);
+    }
     let px = in.look.x;
     let x = abs(in.at.x);
     let arm = (0.12 + 0.95 * in.look.y) * x - 0.25 * x * x;
@@ -1960,6 +1990,135 @@ fn fs_goose(in: GooseOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_goose_srgb(in: GooseOut) -> @location(0) vec4<f32> {
     return goose_pixel(in, true);
+}
+
+// ---- a fox or a deer -------------------------------------------------
+//
+// One walker on the near ground, drawn over the finished picture as the
+// pumpkins are: once for the stretch of ground the foreground holds and once
+// for the one it is fading to. A fade takes it out on the old ground and in
+// on the new, so it never slides, pops or shows twice. Its feet stand on
+// near_ground at its place; the land's trees are behind it.
+
+struct VisitorOut {
+    @builtin(position) pos: vec4<f32>,
+    // Where the pixel is from the animal's feet, in its heights, facing +x.
+    @location(0) at: vec2<f32>,
+    // One target pixel in its heights, its stride, and how much of it is there.
+    @location(1) @interpolate(flat) look: vec3<f32>,
+    // The pixel's screen position, and how far the ground it stands on is
+    // shifted (see land_x).
+    @location(2) where_: vec2<f32>,
+    @location(3) @interpolate(flat) offset: f32,
+};
+
+@vertex
+fn vs_visitor(@builtin(vertex_index) i: u32) -> VisitorOut {
+    let aspect = u.res.x / u.res.y;
+    let going = i >= 6u;
+    let offset = select(u.near_from, u.near_to, going);
+    // It dissolves out on the old ground in the first half of a fade and in on
+    // the new one in the second, so that there are never two of it.
+    let weight = clamp(select(1.0 - 2.0 * u.near_fade, 2.0 * u.near_fade - 1.0, going), 0.0, 1.0);
+    let size = u.visitor_place.w;
+    let dir = u.visitor_place.z;
+    let across = u.visitor_place.y * aspect;
+    // (Sunk a little, so that it never floats on a slope.)
+    let feet = max(near_ground(across + offset) - 0.05 * size, 0.0);
+    let solid = select(0.0, weight, u.visitor_place.x > 0.0);
+
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u));
+    var out: VisitorOut;
+    out.at = vec2<f32>(mix(-1.8, 1.8, corner.x), mix(-0.1, 1.4, corner.y)) * select(0.0, 1.0, solid > 0.0);
+    out.look = vec3<f32>(u.target_px / size, u.visitor_more.x, solid);
+    let p = vec2<f32>(across + out.at.x * size * dir, feet + out.at.y * size);
+    out.where_ = p;
+    out.offset = offset;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// The distance from `p` to the segment a..b, less its radius.
+fn sd_capsule(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h) - r;
+}
+
+// (Roughly) the distance from `p` to an ellipse of radii `r` at `c`.
+fn sd_ellipse(p: vec2<f32>, c: vec2<f32>, r: vec2<f32>) -> f32 {
+    return (length((p - c) / r) - 1.0) * min(r.x, r.y);
+}
+
+// A leg from a hip at height `hip` to a foot that swings and lifts as the
+// stride goes round.
+fn leg(p: vec2<f32>, x0: f32, hip: f32, phase: f32, stride: f32, reach: f32, radius: f32) -> f32 {
+    let a = 6.2831853 * fract(stride + phase);
+    let foot = vec2<f32>(x0 + reach * sin(a), 0.05 * max(cos(a), 0.0));
+    return sd_capsule(p, vec2<f32>(x0, hip), foot, radius);
+}
+
+fn deer_sd(q: vec2<f32>, stride: f32) -> f32 {
+    var d = sd_ellipse(q, vec2<f32>(0.0, 0.60), vec2<f32>(0.36, 0.145));
+    d = min(d, sd_capsule(q, vec2<f32>(0.26, 0.64), vec2<f32>(0.44, 0.84), 0.055));
+    d = min(d, sd_ellipse(q, vec2<f32>(0.52, 0.86), vec2<f32>(0.10, 0.047)));
+    d = min(d, sd_capsule(q, vec2<f32>(0.46, 0.89), vec2<f32>(0.42, 0.95), 0.018));
+    // Antlers: a beam sweeping back and up, with two tines.
+    d = min(d, sd_capsule(q, vec2<f32>(0.47, 0.90), vec2<f32>(0.40, 1.08), 0.011));
+    d = min(d, sd_capsule(q, vec2<f32>(0.43, 0.99), vec2<f32>(0.53, 1.05), 0.009));
+    d = min(d, sd_capsule(q, vec2<f32>(0.40, 1.08), vec2<f32>(0.46, 1.18), 0.009));
+    d = min(d, sd_capsule(q, vec2<f32>(0.40, 1.08), vec2<f32>(0.32, 1.15), 0.009));
+    d = min(d, sd_capsule(q, vec2<f32>(-0.34, 0.66), vec2<f32>(-0.41, 0.72), 0.03));
+    d = min(d, leg(q, -0.27, 0.56, 0.0, stride, 0.09, 0.032));
+    d = min(d, leg(q, -0.19, 0.56, 0.5, stride, 0.09, 0.032));
+    d = min(d, leg(q, 0.19, 0.56, 0.5, stride, 0.09, 0.032));
+    d = min(d, leg(q, 0.27, 0.56, 0.0, stride, 0.09, 0.032));
+    return d;
+}
+
+fn fox_sd(q: vec2<f32>, stride: f32) -> f32 {
+    var d = sd_ellipse(q, vec2<f32>(0.0, 0.50), vec2<f32>(0.30, 0.13));
+    d = min(d, sd_capsule(q, vec2<f32>(0.24, 0.52), vec2<f32>(0.38, 0.62), 0.085));
+    d = min(d, sd_ellipse(q, vec2<f32>(0.42, 0.63), vec2<f32>(0.11, 0.085)));
+    d = min(d, sd_capsule(q, vec2<f32>(0.49, 0.62), vec2<f32>(0.66, 0.57), 0.033));
+    d = min(d, sd_capsule(q, vec2<f32>(0.38, 0.69), vec2<f32>(0.40, 0.90), 0.028));
+    d = min(d, sd_capsule(q, vec2<f32>(0.46, 0.69), vec2<f32>(0.49, 0.88), 0.026));
+    // The brush, trailing and a little low.
+    let t = q - vec2<f32>(-0.58, 0.46);
+    let tilt = vec2<f32>(0.9553 * t.x + 0.2955 * t.y, -0.2955 * t.x + 0.9553 * t.y);
+    d = min(d, sd_ellipse(tilt, vec2<f32>(0.0), vec2<f32>(0.30, 0.085)));
+    d = min(d, leg(q, -0.20, 0.42, 0.0, stride, 0.09, 0.026));
+    d = min(d, leg(q, -0.12, 0.42, 0.5, stride, 0.09, 0.026));
+    d = min(d, leg(q, 0.17, 0.42, 0.5, stride, 0.09, 0.026));
+    d = min(d, leg(q, 0.25, 0.42, 0.0, stride, 0.09, 0.026));
+    return d;
+}
+
+fn visitor_pixel(in: VisitorOut, srgb: bool) -> vec4<f32> {
+    let px = in.look.x;
+    let stride = in.look.y;
+    let d = select(fox_sd(in.at, stride), deer_sd(in.at, stride), u.visitor_place.x > 1.5);
+    // Not below the ground it stands on.
+    let above = smoothstep(-0.8 * u.target_px, 0.8 * u.target_px,
+        in.where_.y - near_ground(in.where_.x + in.offset));
+    var c = vec3<f32>(0.018, 0.022, 0.032);
+    if (srgb) {
+        c = pow(c, vec3<f32>(2.2));
+    }
+    let cover = (1.0 - smoothstep(-px, px, d)) * above * 0.94 * in.look.z;
+    return vec4<f32>(c * cover, cover);
+}
+
+@fragment
+fn fs_visitor(in: VisitorOut) -> @location(0) vec4<f32> {
+    return visitor_pixel(in, false);
+}
+
+@fragment
+fn fs_visitor_srgb(in: VisitorOut) -> @location(0) vec4<f32> {
+    return visitor_pixel(in, true);
 }
 
 // ---- fireworks -------------------------------------------------------

@@ -252,6 +252,7 @@ mod tests {
             loop_clock: 0.0,
             moon: None,
             flock: None,
+            visitor: None,
         }
     }
 
