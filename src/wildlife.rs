@@ -1,6 +1,6 @@
-//! Wildlife: animals that pass now and then. For now, geese. Like the
-//! shooting stars they are scheduled as a pure function of time and seed, so
-//! there is no state.
+//! Wildlife: animals that pass now and then: geese, an owl, and a fox or a
+//! deer on the ground. Like the shooting stars they are scheduled as a pure
+//! function of time and seed, so there is no state.
 
 use crate::camera::stretch_unit;
 
@@ -22,6 +22,43 @@ pub struct Flock {
     pub count: u32,
     /// Where the wings are in their beat, 0..1.
     pub beat: f32,
+}
+
+/// An owl gliding across the sky, as it is at this moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Owl {
+    /// How high it flies, in screen heights up from the bottom.
+    pub y: f32,
+    /// Which way it goes: 1 to the right, -1 to the left.
+    pub dir: f32,
+    /// How far across the sky it is, 0 (just coming in) to 1 (just gone).
+    pub progress: f32,
+    /// Its wingspan, in screen heights.
+    pub size: f32,
+    /// Where the wings are in their beat, 0..1.
+    pub beat: f32,
+}
+
+/// An animal that walks on the ground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beast {
+    Fox,
+    Deer,
+}
+
+/// A fox or a deer walking on the near ground, as it is at this moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Visitor {
+    pub beast: Beast,
+    /// Where it stands: a fraction of the screen's width from the middle.
+    pub x: f32,
+    /// Which way it faces: 1 to the right, -1 to the left.
+    pub dir: f32,
+    /// Its height, from the ground to the top of its head or ears, in screen
+    /// heights.
+    pub size: f32,
+    /// Where its legs are in their stride, 0..1.
+    pub gait: f32,
 }
 
 /// The most geese in a flock.
@@ -53,6 +90,74 @@ pub fn flock(t: f32, per_hour: f32, seed: u32) -> Option<Flock> {
         size: (0.011 + 0.004 * unit(7)) as f32,
         count: 5 + (unit(8) * 5.0) as u32,
         beat: ((age * beats_per_second).fract()) as f32,
+    })
+}
+
+/// The owl in the sky at wall-clock time `t` seconds, if any, with
+/// `per_hour` of them on average. It glides low and slowly, so it takes a
+/// little under a minute to cross.
+pub fn owl(t: f32, per_hour: f32, seed: u32) -> Option<Owl> {
+    if !(per_hour > 0.0 && t.is_finite()) {
+        return None;
+    }
+    let t = f64::from(t).max(0.0);
+    let slot = (t / SLOT).floor();
+    let unit = |salt: u32| stretch_unit(seed, slot as u32, 0x1b87_3593 ^ salt);
+    if unit(1) >= (f64::from(per_hour) * SLOT / 3600.0).min(1.0) {
+        return None;
+    }
+    let life = 28.0 + 12.0 * unit(2);
+    let age = t - slot * SLOT - unit(3) * (SLOT - life);
+    if !(0.0..life).contains(&age) {
+        return None;
+    }
+    let beats_per_second = 1.3 + 0.4 * unit(4);
+    Some(Owl {
+        y: (0.38 + 0.24 * unit(5)) as f32,
+        dir: if unit(6) < 0.5 { -1.0 } else { 1.0 },
+        progress: (age / life) as f32,
+        size: (0.03 + 0.01 * unit(7)) as f32,
+        beat: (age * beats_per_second).fract() as f32,
+    })
+}
+
+/// A walker's slot is longer than a flock's, to hold a slow walk across the
+/// whole screen.
+const WALK_SLOT: f64 = 600.0;
+/// How far from the middle (in screen widths) a walker comes in and goes out:
+/// beyond the edges, so that it never appears from nowhere.
+const WALK_REACH: f64 = 0.62;
+
+/// The fox or deer on the ground at wall-clock time `t` seconds, if any, with
+/// `per_hour` of them on average. A deer crosses in two to three minutes, a
+/// fox (smaller and quicker) in a little over a minute.
+pub fn visitor(t: f32, per_hour: f32, seed: u32) -> Option<Visitor> {
+    if !(per_hour > 0.0 && t.is_finite()) {
+        return None;
+    }
+    let t = f64::from(t).max(0.0);
+    let slot = (t / WALK_SLOT).floor();
+    let unit = |salt: u32| stretch_unit(seed, slot as u32, 0x5bd1_e995 ^ salt);
+    if unit(1) >= (f64::from(per_hour) * WALK_SLOT / 3600.0).min(1.0) {
+        return None;
+    }
+    let beast = if unit(2) < 0.5 { Beast::Fox } else { Beast::Deer };
+    let (life, size, strides) = match beast {
+        Beast::Fox => (70.0 + 40.0 * unit(3), 0.021 + 0.004 * unit(4), 1.3),
+        Beast::Deer => (140.0 + 60.0 * unit(3), 0.045 + 0.01 * unit(4), 0.9),
+    };
+    let age = t - slot * WALK_SLOT - unit(5) * (WALK_SLOT - life);
+    if !(0.0..life).contains(&age) {
+        return None;
+    }
+    let dir = if unit(6) < 0.5 { -1.0 } else { 1.0 };
+    let across = (2.0 * WALK_REACH * age / life - WALK_REACH) as f32;
+    Some(Visitor {
+        beast,
+        x: dir * across,
+        dir,
+        size: size as f32,
+        gait: (age * strides).fract() as f32,
     })
 }
 
@@ -140,6 +245,115 @@ mod tests {
             let key = (t / 300.0) as u32;
             let first = *firsts.entry(key).or_insert((f.y, f.dir, f.count));
             assert_eq!((f.y, f.dir, f.count), first, "slot {key} changed mid-flight");
+        }
+    }
+
+    /// Passes of `thing` that start within `hours`, sampled twice a second.
+    fn passes<T>(thing: impl Fn(f32) -> Option<T>, hours: u32) -> usize {
+        let mut n = 0;
+        let mut flying = false;
+        for i in 0..hours * 7_200 {
+            let now = thing(i as f32 * 0.5).is_some();
+            n += usize::from(now && !flying);
+            flying = now;
+        }
+        n
+    }
+
+    #[test]
+    fn owls_and_visitors_follow_their_rates() {
+        let owls = passes(|t| owl(t, 2.0, 7), 20);
+        assert!((20..=62).contains(&owls), "{owls} owls in 20 hours at 2 an hour");
+        let visitors = passes(|t| visitor(t, 2.0, 7), 20);
+        assert!((25..=58).contains(&visitors), "{visitors} visitors in 20 hours at 2 an hour");
+        for rate in [0.0, -1.0, f32::NAN] {
+            assert_eq!(passes(|t| owl(t, rate, 7), 5), 0, "owl at {rate}");
+            assert_eq!(passes(|t| visitor(t, rate, 7), 5), 0, "visitor at {rate}");
+        }
+    }
+
+    #[test]
+    fn an_owl_glides_across_in_under_a_minute_and_is_off_the_screen_at_both_ends() {
+        let (mut seen, mut lengths, mut run) = (0, Vec::new(), 0.0f64);
+        let mut last = None::<Owl>;
+        for i in 0..72_000 {
+            match owl(i as f32 * 0.5, 4.0, 3) {
+                Some(o) => {
+                    if run == 0.0 {
+                        assert!(o.progress < 0.02, "an owl appeared in mid-sky");
+                    }
+                    assert!((0.38..=0.62).contains(&o.y), "y {}", o.y);
+                    assert!(o.dir == 1.0 || o.dir == -1.0);
+                    assert!((0.03..=0.04).contains(&o.size), "size {}", o.size);
+                    assert!((0.0..1.0).contains(&o.beat));
+                    run += 0.5;
+                    last = Some(o);
+                    seen += 1;
+                }
+                None => {
+                    if run > 0.0 {
+                        lengths.push(run);
+                        assert!(last.unwrap().progress > 0.95, "left early");
+                        run = 0.0;
+                    }
+                }
+            }
+        }
+        assert!(seen > 500 && lengths.len() > 30);
+        for l in lengths {
+            assert!((27.5..=40.5).contains(&l), "a glide of {l} s");
+        }
+    }
+
+    #[test]
+    fn a_visitor_walks_the_whole_screen_slowly_and_is_off_it_at_both_ends() {
+        let (mut deer, mut fox) = (0, 0);
+        let (mut run, mut first, mut last) = (0.0f64, None::<Visitor>, None::<Visitor>);
+        let mut finish = |run: f64, first: Visitor, last: Visitor| {
+            match first.beast {
+                Beast::Deer => {
+                    deer += 1;
+                    assert!((139.5..=200.5).contains(&run), "a deer's walk of {run} s");
+                    assert!((0.045..=0.055).contains(&first.size), "deer size {}", first.size);
+                }
+                Beast::Fox => {
+                    fox += 1;
+                    assert!((69.5..=110.5).contains(&run), "a fox's walk of {run} s");
+                    assert!((0.021..=0.025).contains(&first.size), "fox size {}", first.size);
+                }
+            }
+            // It comes in beyond one edge and goes out beyond the other.
+            assert!(first.x * first.dir < -0.55 && last.x * first.dir > 0.55, "{first:?} {last:?}");
+        };
+        for i in 0..144_000 {
+            match visitor(i as f32 * 0.5, 6.0, 9) {
+                Some(v) => {
+                    let start = *first.get_or_insert(v);
+                    assert_eq!((v.beast, v.dir, v.size), (start.beast, start.dir, start.size));
+                    assert!((0.0..1.0).contains(&v.gait), "gait {}", v.gait);
+                    run += 0.5;
+                    last = Some(v);
+                }
+                None => {
+                    if let (true, Some(f), Some(l)) = (run > 0.0, first, last) {
+                        finish(run, f, l);
+                    }
+                    (run, first, last) = (0.0, None, None);
+                }
+            }
+        }
+        assert!(deer > 5 && fox > 5, "{deer} deer and {fox} foxes in 20 hours at 6 an hour");
+    }
+
+    #[test]
+    fn owls_and_visitors_are_safe_for_any_time() {
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0, 1e30, f32::MAX] {
+            if let Some(o) = owl(t, 600.0, 3) {
+                assert!([o.y, o.progress, o.size, o.beat].iter().all(|v| v.is_finite()));
+            }
+            if let Some(v) = visitor(t, 600.0, 3) {
+                assert!([v.x, v.size, v.gait].iter().all(|v| v.is_finite()));
+            }
         }
     }
 
