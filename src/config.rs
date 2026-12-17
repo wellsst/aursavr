@@ -33,6 +33,8 @@ pub struct Config {
     pub tree_light: TreeLight,
     /// Whether the scene follows the calendar; Efficient ignores it.
     pub occasions: Occasions,
+    /// Whether the moon shows, at the phase it really has; Efficient ignores it.
+    pub moon: bool,
     pub speed: f32,
     pub intensity: f32,
     pub camera_enabled: bool,
@@ -58,6 +60,7 @@ impl Default for Config {
             tree_shape: TreeShape::Natural,
             tree_light: TreeLight::Soft,
             occasions: Occasions::Auto,
+            moon: true,
             speed: 1.0,
             intensity: 1.0,
             camera_enabled: true,
@@ -168,6 +171,7 @@ impl Config {
             tree_shape,
             tree_light,
             occasions,
+            moon,
             speed,
             intensity,
             camera_enabled,
@@ -281,6 +285,7 @@ mod tests {
             tree_shape: TreeShape::Simple,
             tree_light: TreeLight::Rich,
             occasions: Occasions::Off,
+            moon: false,
             speed: 2.0,
             intensity: 0.75,
             camera_enabled: false,
@@ -689,6 +694,18 @@ mod tests {
     fn default_path_ends_with_aursavr_config() {
         let p = Config::default_path();
         assert!(p.ends_with(Path::new("aursavr").join("config.toml")));
+    }
+
+    #[test]
+    fn moon_is_on_by_default_and_round_trips_off() {
+        assert!(Config::default().moon);
+        let s = Scratch::new("moon");
+        let path = s.file("config.toml");
+        Config { moon: false, ..Config::default() }.save_to(&path).unwrap();
+        assert!(!Config::load_from(&path).moon);
+        // An older file without the key still gets the moon.
+        std::fs::write(&path, "brightness = 1.0\n").unwrap();
+        assert!(Config::load_from(&path).moon);
     }
 
     #[test]
