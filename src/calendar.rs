@@ -200,17 +200,41 @@ pub fn today() -> Option<Date> {
     local_date()
 }
 
-#[cfg(windows)]
 fn local_date() -> Option<Date> {
+    local_year_and_date().map(|(_, date)| date)
+}
+
+#[cfg(windows)]
+fn local_year_and_date() -> Option<(i32, Date)> {
     // SAFETY: GetLocalTime takes no input and only fills in the struct that
     // the binding owns and returns.
     let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    Some(Date { month: u8::try_from(now.wMonth).ok()?, day: u8::try_from(now.wDay).ok()? })
+    let date = Date { month: u8::try_from(now.wMonth).ok()?, day: u8::try_from(now.wDay).ok()? };
+    Some((i32::from(now.wYear), date))
 }
 
 #[cfg(not(windows))]
-fn local_date() -> Option<Date> {
+fn local_year_and_date() -> Option<(i32, Date)> {
     None
+}
+
+/// A moon phase written as a number from 0 to 1, or `None` if it is not one.
+pub fn parse_moon(s: &str) -> Option<f32> {
+    let phase: f32 = s.trim().parse().ok()?;
+    (0.0..=1.0).contains(&phase).then_some(if phase >= 1.0 { 0.0 } else { phase })
+}
+
+/// The moon's phase today (0 new, 0.5 full): `AURSAVR_MOON` (0 to 1) if it
+/// names one; else the phase on `AURSAVR_DATE` (`MM-DD`, in this year) if it
+/// names a date; else the phase on the local date. `None` where none is to
+/// be had.
+pub fn today_moon() -> Option<f32> {
+    if let Some(phase) = std::env::var("AURSAVR_MOON").ok().and_then(|v| parse_moon(&v)) {
+        return Some(phase);
+    }
+    let (year, local) = local_year_and_date()?;
+    let date = std::env::var("AURSAVR_DATE").ok().and_then(|v| parse_date(&v)).unwrap_or(local);
+    Some(crate::moon::phase(year, date.month, date.day))
 }
 
 #[cfg(test)]
@@ -223,6 +247,16 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn a_forced_moon_phase_is_a_number_from_zero_to_one() {
+        assert_eq!(parse_moon("0.5"), Some(0.5));
+        assert_eq!(parse_moon(" 0 "), Some(0.0));
+        assert_eq!(parse_moon("1"), Some(0.0), "a full cycle is a new moon");
+        for bad in ["", "full", "-0.1", "1.5", "NaN", "inf"] {
+            assert_eq!(parse_moon(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

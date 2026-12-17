@@ -369,6 +369,7 @@ impl SettingsView {
         let mut params = scene_params(&cfg, wall, PREVIEW_SEED);
         params.time = self.anim_time;
         decorate(&mut params, cfg.occasions, calendar::today(), wall);
+        crate::scene::add_moon(&mut params, cfg.moon, calendar::today_moon());
         params
     }
 }

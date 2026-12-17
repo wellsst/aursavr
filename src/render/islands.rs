@@ -250,6 +250,7 @@ mod tests {
             halloween: 0.0,
             snowfall: 0.0,
             loop_clock: 0.0,
+            moon: None,
         }
     }
 

@@ -3,6 +3,7 @@
 use crate::calendar::{occasion, Date};
 use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
+use crate::moon::{moon, Moon};
 use crate::snow::{loop_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
@@ -173,6 +174,8 @@ pub struct SceneParams {
     pub snowfall: f32,
     /// Where the flakes' and fireflies' loop is, 0..1.
     pub loop_clock: f32,
+    /// The moon, if one shows (see [`add_moon`]).
+    pub moon: Option<Moon>,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -260,6 +263,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         halloween: 0.0,
         snowfall: 0.0,
         loop_clock: 0.0,
+        moon: None,
     }
 }
 
@@ -285,6 +289,16 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     }
 }
 
+/// Hang the moon in the sky when `on` and its `phase` (0 new, 0.5 full) is
+/// known and shows. Like [`decorate`], only the Realistic look gets it; but
+/// it is no occasion, so it does not follow the occasions setting.
+pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
+    p.moon = match (on, phase, p.realism) {
+        (true, Some(phase), Realism::Realistic) => moon(phase, p.seed),
+        _ => None,
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +311,25 @@ mod tests {
     fn scene_params_alone_has_no_occasion() {
         let p = scene_params(&cfg(), 500.0, 1);
         assert_eq!((p.window, p.lights, p.meteor), (0.0, 0.0, None));
+    }
+
+    #[test]
+    fn the_moon_shows_when_on_known_visible_and_realistic() {
+        let with = |on, phase, realism| {
+            let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 4);
+            add_moon(&mut p, on, phase);
+            p.moon
+        };
+        let real = Realism::Realistic;
+        assert_eq!(with(true, Some(0.5), real).map(|m| m.phase), Some(0.5));
+        assert_eq!(with(false, Some(0.5), real), None, "switched off");
+        assert_eq!(with(true, None, real), None, "no date");
+        assert_eq!(with(true, Some(0.0), real), None, "new moon");
+        assert_eq!(with(true, Some(0.5), Realism::Efficient), None, "Efficient draws none");
+        // It is not an occasion: occasions off does not take it away.
+        let mut p = scene_params(&Config { occasions: Occasions::Off, ..cfg() }, 0.0, 4);
+        add_moon(&mut p, true, Some(0.5));
+        assert!(p.moon.is_some());
     }
 
     #[test]

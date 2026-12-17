@@ -1,4 +1,7 @@
-//! The moon's phase, worked out from the date alone (no network, no place).
+//! The moon's phase, worked out from the date alone (no network, no place),
+//! and where the moon hangs.
+
+use crate::camera::stretch_unit;
 
 /// The mean time from one new moon to the next, in days. The real one runs
 /// up to about half a day early or late, which a screensaver can ignore.
@@ -38,6 +41,43 @@ pub fn phase(year: i32, month: u8, day: u8) -> f32 {
     } else {
         p
     }
+}
+
+/// The share of the moon's face that is lit at `phase`, 0 to 1.
+pub fn lit(phase: f32) -> f32 {
+    (1.0 - (std::f32::consts::TAU * phase).cos()) * 0.5
+}
+
+/// Thinner than this and the moon is not worth drawing.
+const SLIVER: f32 = 0.03;
+
+/// The moon as the renderer draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moon {
+    /// 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter.
+    pub phase: f32,
+    /// Where it hangs in the sky, which drifts with the stars: x as a
+    /// fraction of the screen's width from the centre, y in screen heights
+    /// up from the bottom.
+    pub place: [f32; 2],
+    /// Its radius in screen heights.
+    pub radius: f32,
+}
+
+/// The moon over a screen with `seed`, or `None` when there is nothing to
+/// see (a new moon, or a phase that is not one). Each screen has its own
+/// sky, so its own place for the moon; a place holds still for good.
+pub fn moon(phase: f32, seed: u32) -> Option<Moon> {
+    if !(0.0..1.0).contains(&phase) || lit(phase) < SLIVER {
+        return None;
+    }
+    // Its own hashes, apart from the meteors' and the foreground's.
+    let unit = |salt: u32| stretch_unit(seed, 0, 0x5bd1_e995 ^ salt);
+    Some(Moon {
+        phase,
+        place: [(0.6 * unit(1) - 0.3) as f32, (0.62 + 0.2 * unit(2)) as f32],
+        radius: 0.022,
+    })
 }
 
 #[cfg(test)]
@@ -106,6 +146,37 @@ mod tests {
             last = now;
         }
         assert_eq!(wraps, 1, "one new moon in the month's last 30 days");
+    }
+
+    #[test]
+    fn the_lit_share_runs_from_nothing_to_all_and_back() {
+        for (phase, want) in [(0.0, 0.0), (0.25, 0.5), (0.5, 1.0), (0.75, 0.5), (1.0, 0.0)] {
+            assert!((lit(phase) - want).abs() < 1e-5, "phase {phase}: {}", lit(phase));
+        }
+    }
+
+    #[test]
+    fn a_new_moon_is_not_drawn_and_the_rest_are() {
+        for phase in [0.0, 0.01, 0.99, 1.0, f32::NAN, f32::INFINITY, -0.2, 1.7] {
+            assert_eq!(moon(phase, 3), None, "phase {phase}");
+        }
+        for phase in [0.1, 0.25, 0.5, 0.75, 0.9] {
+            assert_eq!(moon(phase, 3).map(|m| m.phase), Some(phase));
+        }
+    }
+
+    #[test]
+    fn the_moon_hangs_in_the_upper_sky_and_each_screen_has_its_own_place() {
+        let mut places = std::collections::HashSet::new();
+        for seed in 0..200 {
+            let m = moon(0.5, seed).unwrap();
+            assert!(m.place[0].abs() <= 0.3, "x {}", m.place[0]);
+            assert!((0.62..=0.82).contains(&m.place[1]), "y {}", m.place[1]);
+            assert!((0.015..=0.03).contains(&m.radius), "radius {}", m.radius);
+            places.insert((m.place[0].to_bits(), m.place[1].to_bits()));
+        }
+        assert!(places.len() > 150, "only {} places in 200 seeds", places.len());
+        assert_eq!(moon(0.5, 9), moon(0.5, 9), "the same screen keeps its moon where it is");
     }
 
     #[test]

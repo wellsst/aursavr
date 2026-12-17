@@ -112,6 +112,9 @@ fn main() {
     // AURSAVR_DATE=MM-DD dresses the scene for that day; without it the bench
     // is the same on any day of the year.
     let date = std::env::var("AURSAVR_DATE").ok().and_then(|v| parse_date(&v));
+    // AURSAVR_MOON=0..1 hangs the moon at that phase (0.5 is full); without
+    // it there is no moon, so the bench is the same on any night.
+    let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
     let interval = Duration::from_secs(1) / fps.max(1);
     let start = Instant::now();
     let mut next = start;
@@ -122,6 +125,7 @@ fn main() {
         for (renderer, view, size, seed) in &mut targets {
             let mut params = scene_params(&cfg, t, *seed);
             decorate(&mut params, cfg.occasions, date, t);
+            aursavr::scene::add_moon(&mut params, cfg.moon, moon);
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bench") });
             renderer.render(&mut encoder, view, *size, budgeted_scale(scale, *size), &params);

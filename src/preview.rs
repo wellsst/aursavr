@@ -192,6 +192,7 @@ impl PreviewApp {
         let t = self.start.elapsed().as_secs_f32();
         let mut params = scene_params(&self.cfg, t, PREVIEW_SEED);
         decorate(&mut params, self.cfg.occasions, calendar::today(), t);
+        crate::scene::add_moon(&mut params, self.cfg.moon, calendar::today_moon());
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("preview") });

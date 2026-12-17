@@ -139,6 +139,9 @@ fn main() {
     };
 
     let date = std::env::var("AURSAVR_DATE").ok().and_then(|v| aursavr::calendar::parse_date(&v));
+    // AURSAVR_MOON=0..1 hangs the moon at that phase (0.5 is full); without
+    // it there is none, so a dump is the same on any night.
+    let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
     let forced_meteor = (std::env::var("AURSAVR_METEOR").as_deref() == Ok("1")).then_some(
         aursavr::meteor::Meteor {
             start: [-0.2, 0.82],
@@ -200,8 +203,10 @@ fn main() {
             halloween: 0.0,
             snowfall: 0.0,
             loop_clock: 0.0,
+            moon: None,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
+        aursavr::scene::add_moon(&mut params, true, moon);
         if forced_meteor.is_some() {
             params.meteor = forced_meteor;
         }
