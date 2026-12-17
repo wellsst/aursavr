@@ -41,6 +41,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         snowfall: 0.0,
         loop_clock: 0.0,
         moon: None,
+        flock: None,
     }
 }
 
@@ -1662,4 +1663,74 @@ fn the_land_hides_the_moon_and_efficient_draws_none() {
     let without = scene(&gpu, &mut renderer, &efficient, size);
     let with = scene(&gpu, &mut renderer, &SceneParams { moon: Some(a_moon(0.5)), ..efficient }, size);
     assert!(without == with, "the Efficient look drew a moon");
+}
+
+// ---- geese -------------------------------------------------------------
+
+fn a_flock(progress: f32, dir: f32) -> aursavr::wildlife::Flock {
+    aursavr::wildlife::Flock { y: 0.7, dir, progress, size: 0.013, count: 7, beat: 0.2 }
+}
+
+/// The mean x of the pixels that differ between two pictures, or `None`.
+fn changed_centre(a: &[u8], b: &[u8], width: u32) -> Option<f32> {
+    let (mut sum, mut n) = (0.0f64, 0u32);
+    for (i, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+        if p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2) {
+            sum += f64::from(i as u32 % width);
+            n += 1;
+        }
+    }
+    (n > 0).then(|| (sum / f64::from(n)) as f32)
+}
+
+#[test]
+fn geese_darken_the_sky_only_and_in_both_formats() {
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (1280u32, 720u32);
+        let base = realistic(Horizon::Forest);
+        let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+        let without = shot(&base);
+        let with = shot(&SceneParams { flock: Some(a_flock(0.5, 1.0)), ..base });
+        let changed = changed_pixels(&without, &with);
+        assert!(changed > 100, "{format:?}: the geese hardly show ({changed} pixels)");
+        assert!(
+            without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) <= luma(a) + 3),
+            "{format:?}: a goose lit something"
+        );
+        assert!(land_rows(&without, size) == land_rows(&with, size), "the geese reach the land");
+    }
+}
+
+#[test]
+fn a_flock_is_off_the_screen_at_either_end_of_its_crossing() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    for (progress, dir) in [(0.0, 1.0), (1.0, 1.0), (0.0, -1.0), (1.0, -1.0)] {
+        let with = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_flock(progress, dir)), ..base }, size);
+        assert!(without == with, "progress {progress}, heading {dir}: geese on the screen");
+    }
+}
+
+#[test]
+fn a_flock_heads_the_way_it_goes_and_efficient_draws_none() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    for dir in [1.0f32, -1.0] {
+        let early = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_flock(0.4, dir)), ..base }, size);
+        let late = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_flock(0.6, dir)), ..base }, size);
+        let (a, b) = (changed_centre(&without, &early, size.0).unwrap(), changed_centre(&without, &late, size.0).unwrap());
+        assert!((b - a) * dir > 100.0, "heading {dir}: centre went from {a} to {b}");
+    }
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Pines) };
+    let still = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_flock(0.5, 1.0)), ..efficient }, size);
+    assert!(still == with, "the Efficient look drew geese");
 }

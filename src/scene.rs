@@ -4,6 +4,7 @@ use crate::calendar::{occasion, Date};
 use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
 use crate::moon::{moon, Moon};
+use crate::wildlife::{flock, Flock};
 use crate::snow::{loop_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
@@ -176,6 +177,9 @@ pub struct SceneParams {
     pub loop_clock: f32,
     /// The moon, if one shows (see [`add_moon`]).
     pub moon: Option<Moon>,
+    /// The flock of geese crossing the sky, if there is one (see
+    /// [`add_wildlife`]).
+    pub flock: Option<Flock>,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -264,6 +268,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         snowfall: 0.0,
         loop_clock: 0.0,
         moon: None,
+        flock: None,
     }
 }
 
@@ -299,6 +304,19 @@ pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
     };
 }
 
+/// Let the wildlife out when `on`: at wall-clock time `t` seconds, as often
+/// as `date` calls for (see `calendar::Occasion::geese_per_hour`). Like
+/// [`decorate`], only the Realistic look gets it; but it is no occasion, so it
+/// does not follow the occasions setting.
+pub fn add_wildlife(p: &mut SceneParams, on: bool, date: Option<Date>, t: f32) {
+    p.flock = match (on, date, p.realism) {
+        (true, Some(date), Realism::Realistic) => {
+            flock(t, occasion(date).geese_per_hour, p.seed)
+        }
+        _ => None,
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +348,27 @@ mod tests {
         let mut p = scene_params(&Config { occasions: Occasions::Off, ..cfg() }, 0.0, 4);
         add_moon(&mut p, true, Some(0.5));
         assert!(p.moon.is_some());
+    }
+
+    #[test]
+    fn wildlife_shows_when_on_in_season_and_realistic() {
+        let april = Some(Date { month: 4, day: 5 });
+        // Whether a flock is in the sky at any of 2000 moments over a day.
+        let seen = |on, date, realism, occasions| {
+            (0..2000).any(|i| {
+                let mut p = scene_params(&Config { realism, occasions, ..cfg() }, 0.0, 4);
+                add_wildlife(&mut p, on, date, i as f32 * 43.0);
+                p.flock.is_some()
+            })
+        };
+        let (real, auto) = (Realism::Realistic, Occasions::Auto);
+        assert!(seen(true, april, real, auto));
+        assert!(!seen(false, april, real, auto), "switched off");
+        assert!(!seen(true, None, real, auto), "no date");
+        assert!(!seen(true, Some(Date { month: 1, day: 15 }), real, auto), "out of season");
+        assert!(!seen(true, april, Realism::Efficient, auto), "Efficient draws none");
+        // It is no occasion: occasions off does not take it away.
+        assert!(seen(true, april, real, Occasions::Off));
     }
 
     #[test]

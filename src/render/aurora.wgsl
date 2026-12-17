@@ -68,6 +68,8 @@ struct Uniforms {
     halloween_pad1: f32,
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     moon_place: vec4<f32>,   // x (a fraction of the width), y, radius, phase; radius 0 for none
+    flock_place: vec4<f32>,  // the geese's height, heading, progress across the sky, wingspan
+    flock_more: vec4<f32>,   // how many geese (0 for none), where their wings are in the beat
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -1886,6 +1888,78 @@ fn fs_moon(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_moon_srgb(in: VsOut) -> @location(0) vec4<f32> {
     let m = moon_pixel(in.uv);
     return vec4<f32>(pow(m.rgb, vec3<f32>(2.2)), m.a);
+}
+
+// ---- geese -----------------------------------------------------------
+//
+// A flock crossing the sky now and then, scheduled on the CPU (see
+// src/wildlife.rs). Each goose is its own small quad over the finished
+// picture, dark and solid like the bats; they show mostly against the aurora
+// and the moon's glow. The leader flies at the front of a V.
+
+struct GooseOut {
+    @builtin(position) pos: vec4<f32>,
+    // Where the pixel is from the goose's middle, in half wingspans, y up.
+    @location(0) at: vec2<f32>,
+    // One target pixel in half wingspans, where its wings are in their beat
+    // (-1 down .. 1 up), and how much of it is there.
+    @location(1) @interpolate(flat) look: vec3<f32>,
+};
+
+@vertex
+fn vs_goose(@builtin(vertex_index) i: u32) -> GooseOut {
+    let n = i / 6u;
+    let aspect = u.res.x / u.res.y;
+    let dir = u.flock_place.y;
+    let wingspan = u.flock_place.w;
+    // The leader's place; it enters and leaves well beyond the screen's edges
+    // so that the whole V is out of sight at either end of its crossing.
+    let lead = vec2<f32>(dir * (u.flock_place.z - 0.5) * (aspect + 0.25), u.flock_place.x);
+    // The rest trail back in two lines, each goose a little out of true.
+    let rank = f32((n + 1u) / 2u);
+    let side = select(1.0, -1.0, (n & 1u) == 1u) * select(0.0, 1.0, n > 0u);
+    let jitter = vec2<f32>(hash2(vec2<i32>(i32(n), 1), 7001u), hash2(vec2<i32>(i32(n), 2), 7001u)) - 0.5;
+    let centre = lead
+        + vec2<f32>(-dir * rank * 1.5 * wingspan, side * rank * 0.9 * wingspan)
+        + jitter * 0.5 * wingspan;
+    let beat = sin(6.2831853 * (u.flock_more.y + 0.12 * hash2(vec2<i32>(i32(n), 3), 7001u)));
+    let half = max(0.5 * wingspan, 2.0 * u.target_px);
+
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+    var out: GooseOut;
+    out.at = corner * vec2<f32>(1.15, 0.9);
+    out.look = vec3<f32>(u.target_px / half, beat, 1.0);
+    let p = centre + out.at * half;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// A dark body and two arched wings that lift and fall.
+fn goose_pixel(in: GooseOut, srgb: bool) -> vec4<f32> {
+    let px = in.look.x;
+    let x = abs(in.at.x);
+    let arm = (0.12 + 0.95 * in.look.y) * x - 0.25 * x * x;
+    let thick = 0.05 + 0.1 * (1.0 - x);
+    let wing = (1.0 - smoothstep(-px, px, abs(in.at.y - arm) - thick))
+        * (1.0 - smoothstep(-px, px, x - 1.0));
+    let body = 1.0 - smoothstep(-px, px, (length(in.at / vec2<f32>(0.24, 0.12)) - 1.0) * 0.12);
+    var c = vec3<f32>(0.02, 0.025, 0.04);
+    if (srgb) {
+        c = pow(c, vec3<f32>(2.2));
+    }
+    let cover = max(wing, body) * 0.92 * in.look.z;
+    return vec4<f32>(c * cover, cover);
+}
+
+@fragment
+fn fs_goose(in: GooseOut) -> @location(0) vec4<f32> {
+    return goose_pixel(in, false);
+}
+
+@fragment
+fn fs_goose_srgb(in: GooseOut) -> @location(0) vec4<f32> {
+    return goose_pixel(in, true);
 }
 
 // ---- fireworks -------------------------------------------------------

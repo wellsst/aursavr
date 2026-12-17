@@ -28,6 +28,8 @@
 //! - `AURSAVR_MOON=<0..1>` hangs the moon at that phase (0 new, 0.25 first
 //!   quarter, 0.5 full, 0.75 last quarter); without it there is none. The
 //!   bench takes it too.
+//! - `AURSAVR_GEESE=1` puts a flock of geese in the sky (and `AURSAVR_DATE`
+//!   in April or October lets them out on their own, now and then).
 //! - `AURSAVR_SRGB=1` renders into an sRGB target, as the saver's surface may
 //!   be, instead of a plain one (the colours differ a little between them).
 //! - `AURSAVR_FIREWORKS=1` sets off three big firework bursts, caught young,
@@ -152,6 +154,8 @@ fn main() {
     let date = std::env::var("AURSAVR_DATE").ok().and_then(|v| aursavr::calendar::parse_date(&v));
     // AURSAVR_MOON=0..1 hangs the moon at that phase (0.5 is full); without
     // it there is none, so a dump is the same on any night.
+    // AURSAVR_GEESE=1 puts a flock of seven mid-way across the sky.
+    let forced_flock = std::env::var("AURSAVR_GEESE").as_deref() == Ok("1");
     let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
     let forced_meteor = (std::env::var("AURSAVR_METEOR").as_deref() == Ok("1")).then_some(
         aursavr::meteor::Meteor {
@@ -215,9 +219,21 @@ fn main() {
             snowfall: 0.0,
             loop_clock: 0.0,
             moon: None,
+            flock: None,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         aursavr::scene::add_moon(&mut params, true, moon);
+        aursavr::scene::add_wildlife(&mut params, true, date, time);
+        if forced_flock {
+            params.flock = Some(aursavr::wildlife::Flock {
+                y: 0.7,
+                dir: 1.0,
+                progress: 0.5,
+                size: 0.013,
+                count: 7,
+                beat: (time * 0.37).fract(),
+            });
+        }
         if forced_meteor.is_some() {
             params.meteor = forced_meteor;
         }

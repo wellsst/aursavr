@@ -126,6 +126,7 @@ fn main() {
             let mut params = scene_params(&cfg, t, *seed);
             decorate(&mut params, cfg.occasions, date, t);
             aursavr::scene::add_moon(&mut params, cfg.moon, moon);
+            aursavr::scene::add_wildlife(&mut params, cfg.wildlife, date, t);
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bench") });
             renderer.render(&mut encoder, view, *size, budgeted_scale(scale, *size), &params);

@@ -251,6 +251,7 @@ mod tests {
             snowfall: 0.0,
             loop_clock: 0.0,
             moon: None,
+            flock: None,
         }
     }
 

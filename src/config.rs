@@ -35,6 +35,9 @@ pub struct Config {
     pub occasions: Occasions,
     /// Whether the moon shows, at the phase it really has; Efficient ignores it.
     pub moon: bool,
+    /// Whether animals pass now and then (geese, in season); Efficient
+    /// ignores it.
+    pub wildlife: bool,
     pub speed: f32,
     pub intensity: f32,
     pub camera_enabled: bool,
@@ -61,6 +64,7 @@ impl Default for Config {
             tree_light: TreeLight::Soft,
             occasions: Occasions::Auto,
             moon: true,
+            wildlife: true,
             speed: 1.0,
             intensity: 1.0,
             camera_enabled: true,
@@ -172,6 +176,7 @@ impl Config {
             tree_light,
             occasions,
             moon,
+            wildlife,
             speed,
             intensity,
             camera_enabled,
@@ -286,6 +291,7 @@ mod tests {
             tree_light: TreeLight::Rich,
             occasions: Occasions::Off,
             moon: false,
+            wildlife: false,
             speed: 2.0,
             intensity: 0.75,
             camera_enabled: false,
@@ -706,6 +712,18 @@ mod tests {
         // An older file without the key still gets the moon.
         std::fs::write(&path, "brightness = 1.0\n").unwrap();
         assert!(Config::load_from(&path).moon);
+    }
+
+    #[test]
+    fn wildlife_is_on_by_default_and_round_trips_off() {
+        assert!(Config::default().wildlife);
+        let s = Scratch::new("wildlife");
+        let path = s.file("config.toml");
+        Config { wildlife: false, ..Config::default() }.save_to(&path).unwrap();
+        assert!(!Config::load_from(&path).wildlife);
+        // An older file without the key still gets the wildlife.
+        std::fs::write(&path, "brightness = 1.0\n").unwrap();
+        assert!(Config::load_from(&path).wildlife);
     }
 
     #[test]

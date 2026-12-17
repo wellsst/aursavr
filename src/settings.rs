@@ -370,6 +370,7 @@ impl SettingsView {
         params.time = self.anim_time;
         decorate(&mut params, cfg.occasions, calendar::today(), wall);
         crate::scene::add_moon(&mut params, cfg.moon, calendar::today_moon());
+        crate::scene::add_wildlife(&mut params, cfg.wildlife, calendar::today(), wall);
         params
     }
 }
@@ -671,6 +672,13 @@ fn look_rows(ui: &mut egui::Ui, cfg: &mut Config, custom: &mut [[u8; 3]; 3]) {
         cfg.realism == Realism::Realistic,
         Some("The moon, at the phase it really has tonight. It hangs in the sky and drifts with the stars. It does not depend on Occasions."),
         |ui| ui.checkbox(&mut cfg.moon, "On"),
+    );
+    row(
+        ui,
+        if cfg.realism == Realism::Realistic { "Wildlife" } else { "Wildlife (Realistic only)" },
+        cfg.realism == Realism::Realistic,
+        Some("Animals that pass now and then: for now, a V of geese crossing the sky now and then in spring and autumn, when they migrate. It does not depend on Occasions."),
+        |ui| ui.checkbox(&mut cfg.wildlife, "On"),
     );
 }
 
