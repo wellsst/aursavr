@@ -118,3 +118,9 @@ Where the cost sits, Efficient at full rate, from builds that each remove one pa
 
 - **Headless bench, flat out, lake horizon** (both screens' sizes, "ms per frame"): 1.75 with default detail and dance on 31 October, 1.82 with the author's settings (Rich detail, Rolling) and no effects, and 1.90 with those settings on 17 December. Neither the settings nor the effects account for more than a few percent of the work in a frame.
 - **Real saver** with the author's settings and December's effects: 27% to 34% GPU over three samples, CPU 0.3%, delivered frames not recorded. This is well above the 20.6% measured at default settings before the effects. The bench does not explain the gap, so it needs a controlled run: screens awake, hands off, delivered frames checked.
+
+### With the moon, planets and wildlife (2026-12-18)
+
+Headless bench, lake horizon on 15 July, Rich detail, Rolling, both screens' sizes, flat out (`bench -- 8 1000`), seven runs per arm with the order rotated each round, median "ms per frame": v0.3.0 2.15; the current build with none of the new things 2.10; `AURSAVR_PLANETS=1` 2.16; `AURSAVR_MOON=0.5` 2.11; `AURSAVR_SCENE=loon` 2.10; `AURSAVR_SCENE=deer` 2.17; planets, moon and loon together 2.20. All within about 0.1 ms of each other, so no cost shows.
+
+The real saver was not measured: with the displays asleep (no input for over six hours) it delivered 2 frames/s in total, so the run was discarded. Check `Get-Process LogonUI`, the machine's idle time and the delivered frame count first, as above.
