@@ -74,6 +74,8 @@ struct Uniforms {
     visitor_more: vec4<f32>,  // where its legs are in their stride
     loon_place: vec4<f32>,    // x (a fraction of the width), waterline, heading, length; length 0 for none
     loon_more: vec4<f32>,     // how far under it is, a ring's x and age (over 1 for none)
+    planet_a: vec4<f32>,      // x (a fraction of the width), y, brightness, kind (1 to 4; 0 for none)
+    planet_b: vec4<f32>,      // the same for the second planet
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -1807,10 +1809,16 @@ fn moon_zoom() -> f32 {
     return 1.0 - 0.04 * u.camera.y;
 }
 
-fn moon_center() -> vec2<f32> {
+// Where a place fixed in the sky (x as a fraction of the width, y in screen
+// heights) is on the screen: the inverse of sky_pos.
+fn sky_to_screen(place: vec2<f32>) -> vec2<f32> {
     let aspect = u.res.x / u.res.y;
-    let s = vec2<f32>(u.moon_place.x * aspect, u.moon_place.y);
+    let s = vec2<f32>(place.x * aspect, place.y);
     return vec2<f32>((s.x - u.camera.x) / moon_zoom(), (s.y - u.camera.y * 0.3) / moon_zoom());
+}
+
+fn moon_center() -> vec2<f32> {
+    return sky_to_screen(u.moon_place.xy);
 }
 
 fn moon_radius() -> f32 {
@@ -1892,6 +1900,81 @@ fn fs_moon(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_moon_srgb(in: VsOut) -> @location(0) vec4<f32> {
     let m = moon_pixel(in.uv);
     return vec4<f32>(pow(m.rgb, vec3<f32>(2.2)), m.a);
+}
+
+// ---- planets -----------------------------------------------------------
+//
+// Two steady points of light among the stars, fixed in the sky like the moon.
+// Each is a small quad over the finished picture, at the target's own
+// resolution (the stars are drawn at a third of it, so a planet is a little
+// crisper and brighter than any star) and added as light, behind the land.
+
+const PLANET_REACH_PX: f32 = 14.0;
+
+struct PlanetOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) which: u32,
+};
+
+fn planet_data(which: u32) -> vec4<f32> {
+    return select(u.planet_a, u.planet_b, which == 1u);
+}
+
+@vertex
+fn vs_planet(@builtin(vertex_index) i: u32) -> PlanetOut {
+    let aspect = u.res.x / u.res.y;
+    let which = i / 6u;
+    let data = planet_data(which);
+    let reach = PLANET_REACH_PX * u.target_px * select(0.0, 1.0, data.w > 0.5);
+    let k = band_corner(i % 6u);
+    let p = sky_to_screen(data.xy)
+        + vec2<f32>(select(-reach, reach, (k & 1u) == 1u), select(-reach, reach, (k >> 1u) == 1u));
+    var out: PlanetOut;
+    out.uv = vec2<f32>(p.x / aspect + 0.5, 1.0 - p.y);
+    out.pos = vec4<f32>(out.uv.x * 2.0 - 1.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    out.which = which;
+    return out;
+}
+
+fn planet_tint(kind: f32) -> vec3<f32> {
+    if (kind < 1.5) {
+        return vec3<f32>(1.0, 0.96, 0.88);   // Venus: white with a little warmth
+    }
+    if (kind < 2.5) {
+        return vec3<f32>(1.0, 0.93, 0.80);   // Jupiter: cream
+    }
+    if (kind < 3.5) {
+        return vec3<f32>(1.0, 0.58, 0.40);   // Mars: rust
+    }
+    return vec3<f32>(0.96, 0.88, 0.66);      // Saturn: pale gold
+}
+
+fn planet_light(in: PlanetOut) -> vec3<f32> {
+    let p = screen_pos(in.uv);
+    let dims = textureDimensions(land_cols);
+    let px = (u.res.x / u.res.y) / f32(dims.x);
+    if (land_hides(in.uv, p, px)) {
+        return vec3<f32>(0.0);
+    }
+    let data = planet_data(in.which);
+    // Its distance from the middle, in target pixels.
+    let d = length(p - sky_to_screen(data.xy)) / u.target_px;
+    let core = exp(-d * d / (2.0 * 1.3 * 1.3));
+    // (A faint, tight glow: the encoding stretches small light, so a long tail
+    // would show as a disc.)
+    let halo = 0.02 * exp(-d * d / (2.0 * 3.5 * 3.5));
+    return encode(planet_tint(data.w) * (0.8 * data.z * (core + halo)));
+}
+
+@fragment
+fn fs_planet(in: PlanetOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(planet_light(in), 1.0);
+}
+
+@fragment
+fn fs_planet_srgb(in: PlanetOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(planet_light(in), vec3<f32>(2.2)), 1.0);
 }
 
 // ---- geese -----------------------------------------------------------

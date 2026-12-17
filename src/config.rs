@@ -35,8 +35,10 @@ pub struct Config {
     pub occasions: Occasions,
     /// Whether the moon shows, at the phase it really has; Efficient ignores it.
     pub moon: bool,
-    /// Whether animals pass now and then (geese, in season); Efficient
-    /// ignores it.
+    /// Whether two planets shine among the stars; Efficient ignores it.
+    pub planets: bool,
+    /// Whether animals pass now and then (geese in season, an owl, a fox or a
+    /// deer, a loon on a lake in summer); Efficient ignores it.
     pub wildlife: bool,
     pub speed: f32,
     pub intensity: f32,
@@ -64,6 +66,7 @@ impl Default for Config {
             tree_light: TreeLight::Soft,
             occasions: Occasions::Auto,
             moon: true,
+            planets: true,
             wildlife: true,
             speed: 1.0,
             intensity: 1.0,
@@ -176,6 +179,7 @@ impl Config {
             tree_light,
             occasions,
             moon,
+            planets,
             wildlife,
             speed,
             intensity,
@@ -291,6 +295,7 @@ mod tests {
             tree_light: TreeLight::Rich,
             occasions: Occasions::Off,
             moon: false,
+            planets: false,
             wildlife: false,
             speed: 2.0,
             intensity: 0.75,
@@ -712,6 +717,18 @@ mod tests {
         // An older file without the key still gets the moon.
         std::fs::write(&path, "brightness = 1.0\n").unwrap();
         assert!(Config::load_from(&path).moon);
+    }
+
+    #[test]
+    fn planets_are_on_by_default_and_round_trip_off() {
+        assert!(Config::default().planets);
+        let s = Scratch::new("planets");
+        let path = s.file("config.toml");
+        Config { planets: false, ..Config::default() }.save_to(&path).unwrap();
+        assert!(!Config::load_from(&path).planets);
+        // An older file without the key still gets the planets.
+        std::fs::write(&path, "brightness = 1.0\n").unwrap();
+        assert!(Config::load_from(&path).planets);
     }
 
     #[test]

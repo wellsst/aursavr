@@ -9,6 +9,7 @@ pub mod install_ui;
 pub mod log;
 pub mod meteor;
 pub mod moon;
+pub mod planets;
 pub mod power;
 #[cfg(windows)]
 pub mod preview;

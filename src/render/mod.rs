@@ -34,7 +34,7 @@ const COLUMN_ROWS: u32 = 8;
 /// number as `LAND_STRIPS` in aurora.wgsl (a test checks).
 const LAND_STRIPS: u32 = 32;
 
-/// Mirrors `Uniforms` in aurora.wgsl (720 bytes, 16-byte aligned: the WGSL
+/// Mirrors `Uniforms` in aurora.wgsl (752 bytes, 16-byte aligned: the WGSL
 /// array of islands starts on a 16-byte boundary, hence the padding).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -86,9 +86,16 @@ struct Uniforms {
     /// age, 0); length 0 when there is none.
     loon_place: [f32; 4],
     loon_more: [f32; 4],
+    /// Each planet's x, y, brightness and kind (1 to 4; 0 for none).
+    planet_a: [f32; 4],
+    planet_b: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
     bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
+}
+
+fn planet_uniform(p: crate::planets::Planet) -> [f32; 4] {
+    [p.place[0], p.place[1], p.brightness, p.kind.id()]
 }
 
 impl Uniforms {
@@ -101,6 +108,7 @@ impl Uniforms {
         let flock = p.flock.filter(|_| real);
         let visitor = p.visitor.filter(|_| real);
         // (Only a lake has water for it.)
+        let planets = p.planets.filter(|_| real);
         let loon = p.loon.filter(|_| real && p.horizon == Horizon::Lake);
         Uniforms {
             palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
@@ -171,6 +179,8 @@ impl Uniforms {
             visitor_more: visitor.map_or([0.0; 4], |v| [v.gait, 0.0, 0.0, 0.0]),
             loon_place: loon.map_or([0.0; 4], |l| [l.x, l.y, l.dir, l.size]),
             loon_more: loon.map_or([0.0; 4], |l| [l.sunk, l.ring_x, l.ring, 0.0]),
+            planet_a: planets.map_or([0.0; 4], |ps| planet_uniform(ps[0])),
+            planet_b: planets.map_or([0.0; 4], |ps| planet_uniform(ps[1])),
             flock_more: flock.map_or([0.0; 4], |f| {
                 [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, f32::from(f.owl), 0.0]
             }),
@@ -212,6 +222,7 @@ pub struct Renderer {
     /// Draws the shooting star over the finished picture.
     meteor_pipeline: wgpu::RenderPipeline,
     moon_pipeline: wgpu::RenderPipeline,
+    planet_pipeline: wgpu::RenderPipeline,
     /// Draws the firework bursts over it too.
     burst_pipeline: wgpu::RenderPipeline,
     /// Draws the falling snow in front of everything.
@@ -423,6 +434,17 @@ impl Renderer {
             Some(over),
             "moon pipeline",
         );
+        let planet_entry = if srgb { "fs_planet_srgb" } else { "fs_planet" };
+        let planet_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_planet",
+            planet_entry,
+            target_format,
+            Some(screen),
+            "planet pipeline",
+        );
         let meteor_pipeline = fullscreen_pipeline(
             device,
             &module,
@@ -506,6 +528,7 @@ impl Renderer {
             land_blit_pipeline,
             meteor_pipeline,
             moon_pipeline,
+            planet_pipeline,
             burst_pipeline,
             flake_pipeline,
             firefly_pipeline,
@@ -609,6 +632,10 @@ impl Renderer {
             pass.draw(0..6, 0..1);
             pass.set_pipeline(&self.land_blit_pipeline);
             pass.draw(0..6 * LAND_STRIPS, 0..1);
+            if uniforms.planet_a[3] > 0.0 {
+                pass.set_pipeline(&self.planet_pipeline);
+                pass.draw(0..12, 0..1);
+            }
             if uniforms.moon_place[2] > 0.0 {
                 pass.set_pipeline(&self.moon_pipeline);
                 pass.draw(0..6, 0..1);
@@ -815,9 +842,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_720_bytes() {
+    fn uniform_block_is_752_bytes() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 720);
+        assert_eq!(size, 752);
         assert_eq!(size % 16, 0);
     }
 }

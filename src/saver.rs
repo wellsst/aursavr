@@ -520,6 +520,7 @@ impl SaverApp {
         // The date is read each frame, so a long run follows midnight.
         decorate(&mut params, cfg.occasions, calendar::today(), t);
         crate::scene::add_moon(&mut params, cfg.moon, calendar::today_moon());
+        crate::scene::add_planets(&mut params, cfg.planets);
         crate::scene::add_wildlife(&mut params, cfg.wildlife, calendar::today(), t);
         let mut encoder = shared
             .device

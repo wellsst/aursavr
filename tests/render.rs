@@ -44,6 +44,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         flock: None,
         visitor: None,
         loon: None,
+        planets: None,
     }
 }
 
@@ -1953,4 +1954,106 @@ fn a_loon_does_not_pop_when_the_foreground_fades() {
         assert!(near(&held, &begun) * 50 < bigger, "{from}->{to}: a pop as the fade begins: {}", near(&held, &begun));
         assert!(near(&ending, &arrived) * 50 < bigger, "{from}->{to}: a pop as it ends: {}", near(&ending, &arrived));
     }
+}
+
+// ---- planets -------------------------------------------------------------
+
+fn planet(kind: aursavr::planets::Kind, x: f32, y: f32) -> aursavr::planets::Planet {
+    let brightness = match kind {
+        aursavr::planets::Kind::Venus => 1.5,
+        aursavr::planets::Kind::Jupiter => 1.15,
+        aursavr::planets::Kind::Mars => 0.85,
+        aursavr::planets::Kind::Saturn => 0.7,
+    };
+    aursavr::planets::Planet { kind, place: [x, y], brightness }
+}
+
+fn two(kind: aursavr::planets::Kind, a: (f32, f32), b: (f32, f32)) -> Option<[aursavr::planets::Planet; 2]> {
+    Some([planet(kind, a.0, a.1), planet(kind, b.0, b.1)])
+}
+
+#[test]
+fn planets_add_a_point_of_light_and_leave_the_land_alone_in_both_formats() {
+    use aursavr::planets::Kind;
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (1280u32, 720u32);
+        let base = realistic(Horizon::Forest);
+        let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+        let without = shot(&base);
+        let with = shot(&SceneParams { planets: two(Kind::Venus, (-0.2, 0.6), (0.25, 0.5)), ..base });
+        // (Pixels that visibly change: the encoding stretches the far tail of a
+        // point's glow to a level or two, which no one could see.)
+        let changed = without
+            .chunks_exact(4)
+            .zip(with.chunks_exact(4))
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+            .count();
+        assert!((8..=700).contains(&changed), "{format:?}: {changed} pixels changed visibly");
+        assert!(
+            without.chunks_exact(4).zip(with.chunks_exact(4)).all(|(a, b)| luma(b) + 2 >= luma(a)),
+            "{format:?}: a planet darkened something"
+        );
+        assert!(land_rows(&without, size) == land_rows(&with, size), "{format:?}: a planet reaches the land");
+    }
+}
+
+#[test]
+fn planets_have_their_colours() {
+    use aursavr::planets::Kind;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    let added = |px: &[u8]| {
+        let mut sum = [0i64; 3];
+        for (a, b) in without.chunks_exact(4).zip(px.chunks_exact(4)) {
+            for c in 0..3 {
+                sum[c] += i64::from(b[c]) - i64::from(a[c]);
+            }
+        }
+        sum
+    };
+    let mars = added(&scene(&gpu, &mut renderer, &SceneParams { planets: two(Kind::Mars, (-0.2, 0.6), (0.25, 0.5)), ..base }, size));
+    let venus = added(&scene(&gpu, &mut renderer, &SceneParams { planets: two(Kind::Venus, (-0.2, 0.6), (0.25, 0.5)), ..base }, size));
+    assert!(mars[0] * 10 > mars[2] * 14, "Mars is not red enough: {mars:?}");
+    assert!(venus[2] * 10 > venus[0] * 8, "Venus is not white enough: {venus:?}");
+    assert!(venus.iter().sum::<i64>() > mars.iter().sum::<i64>(), "Venus is not brighter than Mars");
+}
+
+#[test]
+fn planets_move_with_the_sky() {
+    use aursavr::planets::Kind;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = SceneParams { planets: two(Kind::Jupiter, (-0.2, 0.6), (0.25, 0.5)), ..realistic(Horizon::Forest) };
+    let without = scene(&gpu, &mut renderer, &SceneParams { planets: None, ..base }, size);
+    let still = changed_centre(&without, &scene(&gpu, &mut renderer, &base, size), size.0).unwrap();
+    let drifted_params = SceneParams { camera: [0.05, 0.0], ..base };
+    let without_drifted = scene(&gpu, &mut renderer, &SceneParams { planets: None, ..drifted_params }, size);
+    let drifted = changed_centre(&without_drifted, &scene(&gpu, &mut renderer, &drifted_params, size), size.0).unwrap();
+    // The camera moved right by 0.05 screen heights (18 px): the sky, and the
+    // planets in it, go left.
+    assert!((14.0..=22.0).contains(&(still - drifted)), "moved from {still} to {drifted}");
+}
+
+#[test]
+fn the_land_hides_planets_and_efficient_draws_none() {
+    use aursavr::planets::Kind;
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in [Horizon::Pines, Horizon::Forest, Horizon::Lake] {
+        let base = realistic(hz);
+        let without = scene(&gpu, &mut renderer, &base, size);
+        let low = scene(&gpu, &mut renderer, &SceneParams { planets: two(Kind::Venus, (-0.2, 0.02), (0.25, 0.03)), ..base }, size);
+        assert!(without == low, "{hz:?}: a planet shows through the land");
+    }
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Pines) };
+    let still = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { planets: two(Kind::Venus, (-0.2, 0.6), (0.25, 0.5)), ..efficient }, size);
+    assert!(still == with, "the Efficient look drew a planet");
 }

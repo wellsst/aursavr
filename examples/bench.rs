@@ -9,7 +9,7 @@
 //! Usage: cargo run --release --example bench -- [seconds] [fps] [scale] [WxH ...]
 //! Defaults: 30 s, 30 fps, scale 0.5, targets 3440x1440 and 1920x1080.
 //! `AURSAVR_SCENE=geese|owl|deer|fox|loon` holds that animal in the picture.
-//! Without it only the geese appear, by `AURSAVR_DATE`; the owl, the walkers
+//! `AURSAVR_PLANETS=1` adds the planets. Without it only the geese appear, by `AURSAVR_DATE`; the owl, the walkers
 //! and the loon are shown only when asked for.
 
 use aursavr::config::Config;
@@ -119,6 +119,8 @@ fn main() {
     // it there is no moon, so the bench is the same on any night.
     let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
     let forced = std::env::var("AURSAVR_SCENE").ok();
+    // AURSAVR_PLANETS=1 puts the two planets among the stars.
+    let planets = std::env::var("AURSAVR_PLANETS").as_deref() == Ok("1");
     let interval = Duration::from_secs(1) / fps.max(1);
     let start = Instant::now();
     let mut next = start;
@@ -130,6 +132,9 @@ fn main() {
             let mut params = scene_params(&cfg, t, *seed);
             decorate(&mut params, cfg.occasions, date, t);
             aursavr::scene::add_moon(&mut params, cfg.moon, moon);
+            if planets {
+                aursavr::scene::add_planets(&mut params, true);
+            }
             aursavr::scene::add_wildlife(&mut params, cfg.wildlife, date, t);
             // As in the dump: only geese (by date) come out on their own.
             if params.flock.is_some_and(|f| f.owl) {

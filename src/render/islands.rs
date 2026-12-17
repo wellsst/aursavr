@@ -254,6 +254,7 @@ mod tests {
             flock: None,
             visitor: None,
             loon: None,
+            planets: None,
         }
     }
 

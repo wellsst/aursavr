@@ -370,6 +370,7 @@ impl SettingsView {
         params.time = self.anim_time;
         decorate(&mut params, cfg.occasions, calendar::today(), wall);
         crate::scene::add_moon(&mut params, cfg.moon, calendar::today_moon());
+        crate::scene::add_planets(&mut params, cfg.planets);
         crate::scene::add_wildlife(&mut params, cfg.wildlife, calendar::today(), wall);
         params
     }
@@ -675,9 +676,16 @@ fn look_rows(ui: &mut egui::Ui, cfg: &mut Config, custom: &mut [[u8; 3]; 3]) {
     );
     row(
         ui,
+        if cfg.realism == Realism::Realistic { "Planets" } else { "Planets (Realistic only)" },
+        cfg.realism == Realism::Realistic,
+        Some("Two planets among the stars: steady points of light, brighter than the stars and a little coloured. They stay where they are in the sky and drift with the stars. They are for the look of it, not an astronomer's chart. It does not depend on Occasions."),
+        |ui| ui.checkbox(&mut cfg.planets, "On"),
+    );
+    row(
+        ui,
         if cfg.realism == Realism::Realistic { "Wildlife" } else { "Wildlife (Realistic only)" },
         cfg.realism == Realism::Realistic,
-        Some("Animals that pass now and then: for now, a V of geese crossing the sky now and then in spring and autumn, when they migrate. It does not depend on Occasions."),
+        Some("Animals that pass now and then: geese crossing the sky in spring and autumn, when they migrate; an owl gliding by; a fox or a deer walking the ground; and, on the lake in summer, a loon that dives. It does not depend on Occasions."),
         |ui| ui.checkbox(&mut cfg.wildlife, "On"),
     );
 }

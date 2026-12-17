@@ -31,6 +31,8 @@
 //! - `AURSAVR_OWL=1` puts an owl in the sky; `AURSAVR_DEER=1` or
 //!   `AURSAVR_FOX=1` stands one on the near ground (at `AURSAVR_VISITOR_X`, a
 //!   fraction of the width from the middle).
+//! - `AURSAVR_PLANETS=1` puts the two planets among the stars (clear of the
+//!   moon if there is one).
 //! - `AURSAVR_LOON=<y>[,<sunk>]` floats a loon on the lake's water (waterline
 //!   at that height in screen heights, about 0.07 to 0.15; `sunk` 0 afloat to 1
 //!   gone, which leaves its ring); `AURSAVR_LOON_X` places it.
@@ -184,6 +186,8 @@ fn main() {
     });
     let loon_x: f32 =
         std::env::var("AURSAVR_LOON_X").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
+    // AURSAVR_PLANETS=1 puts the two planets among the stars.
+    let forced_planets = std::env::var("AURSAVR_PLANETS").as_deref() == Ok("1");
     let moon = std::env::var("AURSAVR_MOON").ok().and_then(|v| aursavr::calendar::parse_moon(&v));
     let forced_meteor = (std::env::var("AURSAVR_METEOR").as_deref() == Ok("1")).then_some(
         aursavr::meteor::Meteor {
@@ -250,6 +254,7 @@ fn main() {
             flock: None,
             visitor: None,
             loon: None,
+            planets: None,
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         aursavr::scene::add_moon(&mut params, true, moon);
@@ -291,6 +296,9 @@ fn main() {
                 ring_x: loon_x,
                 ring: if sunk > 0.0 { 0.3 } else { 2.0 },
             });
+        }
+        if forced_planets {
+            aursavr::scene::add_planets(&mut params, true);
         }
         if forced_flock {
             params.flock = Some(aursavr::wildlife::Flock {

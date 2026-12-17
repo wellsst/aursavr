@@ -4,6 +4,7 @@ use crate::calendar::{occasion, Date};
 use crate::fireworks::{fireworks, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
 use crate::moon::{moon, Moon};
+use crate::planets::{planets, Planet, PLANETS};
 use crate::wildlife::{flock, loon, owl, visitor, Flock, Loon, Visitor};
 use crate::snow::{loop_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
@@ -184,6 +185,8 @@ pub struct SceneParams {
     pub visitor: Option<Visitor>,
     /// The loon on the lake, if there is one.
     pub loon: Option<Loon>,
+    /// The planets among the stars, if they are out.
+    pub planets: Option<[Planet; PLANETS]>,
 }
 
 // Preset palettes, [lower fringe, main curtain body, upper fringe].
@@ -275,6 +278,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         flock: None,
         visitor: None,
         loon: None,
+        planets: None,
     }
 }
 
@@ -306,6 +310,16 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
 pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
     p.moon = match (on, phase, p.realism) {
         (true, Some(phase), Realism::Realistic) => moon(phase, p.seed),
+        _ => None,
+    };
+}
+
+/// Put the planets among the stars when `on` (after the moon, which they keep
+/// clear of). Like [`decorate`], only the Realistic look gets them; but they
+/// are no occasion, so they do not follow the occasions setting.
+pub fn add_planets(p: &mut SceneParams, on: bool) {
+    p.planets = match (on, p.realism) {
+        (true, Realism::Realistic) => Some(planets(p.seed, p.moon.map(|m| m.place))),
         _ => None,
     };
 }
@@ -388,6 +402,32 @@ mod tests {
         assert!(!seen(true, april, Realism::Efficient, auto), "Efficient draws none");
         // It is no occasion: occasions off does not take it away.
         assert!(seen(true, april, real, Occasions::Off));
+    }
+
+    #[test]
+    fn planets_show_when_on_and_realistic_and_keep_clear_of_the_moon() {
+        let with = |on, realism, moon: Option<f32>| {
+            let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 4);
+            add_moon(&mut p, true, moon);
+            add_planets(&mut p, on);
+            p
+        };
+        let real = Realism::Realistic;
+        assert!(with(true, real, None).planets.is_some());
+        assert!(with(false, real, None).planets.is_none(), "switched off");
+        assert!(with(true, Realism::Efficient, None).planets.is_none(), "Efficient draws none");
+        // No date is needed, and the moon does not matter to whether they show.
+        for seed in 0..100 {
+            let mut p = scene_params(&cfg(), 0.0, seed);
+            p.realism = real;
+            add_moon(&mut p, true, Some(0.5));
+            add_planets(&mut p, true);
+            let (m, ps) = (p.moon.expect("a moon").place, p.planets.expect("planets"));
+            for planet in ps {
+                let d = ((planet.place[0] - m[0]) * 1.5).hypot(planet.place[1] - m[1]);
+                assert!(d >= 0.32, "seed {seed}: {d} from the moon");
+            }
+        }
     }
 
     #[test]
