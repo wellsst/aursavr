@@ -22,7 +22,7 @@ Reference/test machine: Intel Core i9-13900HK, Intel Iris Xe integrated GPU, wit
 
 ## Running it
 
-- Saver: `cargo run --release -- /s`. Settings: `cargo run --release -- /c`. Both take over the screen or open a window, so don't run them on a machine someone is using.
+- Saver: `cargo run --release -- /s`. Settings: `cargo run --release -- /c`. Both take over the screen or open a window, so don't run them on a machine someone is using. The settings window's "Preview full screen" button starts `aursavr /try <file>` (`src/tryout.rs`): the saver full screen with the window's unsaved settings, battery ignored; it takes the screen too, and `take_config` only ever deletes its own hand-over file in the temp folder.
 - Install (per user, no admin): `scripts/install.ps1`; see `docs/INSTALL.md`. `-DryRun` and `-Destination <dir>` test it without touching the real install.
 - Measuring GPU/CPU: `docs/MEASURING.md` (real saver plus the headless `bench` example).
 - A running `aursavr.exe` is locked on Windows: to keep a settings window or saver open while rebuilding, run a copy of `target\release\aursavr.exe` from another folder.

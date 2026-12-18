@@ -21,5 +21,6 @@ pub mod saver;
 pub mod scene;
 pub mod snow;
 pub mod settings;
+pub mod tryout;
 pub mod warm;
 pub mod wildlife;

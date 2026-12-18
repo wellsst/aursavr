@@ -198,6 +198,8 @@ pub struct SettingsView {
     installer: Option<InstallPanel>,
     /// False while the preview's shader is still being built.
     preview_ready: Arc<AtomicBool>,
+    /// Why the last full-screen preview could not start, if it could not.
+    full_screen_error: Option<String>,
 }
 
 impl SettingsView {
@@ -217,6 +219,7 @@ impl SettingsView {
             last: now,
             installer: None,
             preview_ready: Arc::new(AtomicBool::new(true)),
+            full_screen_error: None,
         }
     }
 
@@ -327,7 +330,26 @@ impl SettingsView {
                 );
             }
         }
+        if let Some(e) = &self.full_screen_error {
+            let text = format!("Could not start the full-screen preview: {e}");
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).color(ui.visuals().error_fg_color))
+                    .wrap(),
+            );
+        }
         ui.horizontal(|ui| {
+            if cfg!(windows)
+                && ui
+                    .button("Preview full screen")
+                    .on_hover_text(
+                        "Run the real screensaver, full screen, with the settings as they are \
+                         now (saved or not). Press a key or move the mouse to come back.",
+                    )
+                    .clicked()
+            {
+                self.full_screen_error =
+                    crate::tryout::launch(&self.state.cfg).err().map(|e| e.to_string());
+            }
             let save = ui.add_enabled(self.state.dirty, egui::Button::new("Save"));
             if save.clicked() {
                 // The outcome is shown in the status line.

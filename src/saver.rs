@@ -124,11 +124,23 @@ pub fn adapter_usable(device_type: wgpu::DeviceType) -> bool {
 /// Runs the saver until input or a close request. Returns `Err` only if the
 /// windows themselves cannot be created; GPU trouble gives black screens.
 pub fn run(cfg: Config) -> Result<(), Error> {
+    run_on(cfg, false)
+}
+
+/// Runs the saver for the settings window's full-screen preview: as [`run`],
+/// but as if on mains power, so the preview shows the look being edited and
+/// not the cheaper one a laptop on battery would fall back to.
+pub fn try_out(cfg: Config) -> Result<(), Error> {
+    run_on(cfg, true)
+}
+
+fn run_on(cfg: Config, ignore_battery: bool) -> Result<(), Error> {
     let event_loop = EventLoop::<Built>::with_user_event().build()?;
     let now = Instant::now();
     let mut app = SaverApp {
         proxy: event_loop.create_proxy(),
-        profile: effective_profile(&cfg, on_battery()),
+        profile: effective_profile(&cfg, !ignore_battery && on_battery()),
+        ignore_battery,
         cfg,
         launch: now,
         last_tick: now,
@@ -191,6 +203,8 @@ struct SaverApp {
     /// Lets the build thread hand its renderers back to the event loop.
     proxy: EventLoopProxy<Built>,
     cfg: Config,
+    /// True for the settings window's preview: the battery is never looked at.
+    ignore_battery: bool,
     profile: Profile,
     launch: Instant,
     last_tick: Instant,
@@ -434,7 +448,7 @@ impl SaverApp {
             self.drop_gpu();
         }
         if now >= self.next_power_check {
-            self.profile = effective_profile(&self.cfg, on_battery());
+            self.profile = effective_profile(&self.cfg, !self.ignore_battery && on_battery());
             self.next_power_check = now + POWER_CHECK_INTERVAL;
         }
         self.clock = advance_clock(self.clock, now.duration_since(self.last_tick));

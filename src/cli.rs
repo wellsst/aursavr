@@ -1,5 +1,7 @@
+use std::path::PathBuf;
+
 /// How Windows launched the screensaver.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Mode {
     /// `/s`: run full screen.
     Run,
@@ -10,6 +12,10 @@ pub enum Mode {
     /// `/warm`: build the renderer once and exit, so the graphics driver has
     /// it cached before the saver is first needed. The install script runs it.
     Warm,
+    /// `/try <config>`: run full screen like `/s`, but with the settings in
+    /// this file (the settings window writes its unsaved ones there) and
+    /// ignoring the battery. Not something Windows ever passes.
+    TryOut(PathBuf),
 }
 
 /// Parse the screensaver arguments (program name excluded).
@@ -29,6 +35,14 @@ pub fn parse_args(args: &[String]) -> Mode {
     match name {
         "s" => Mode::Run,
         "warm" => Mode::Warm,
+        // The path keeps its case (and any colons), so it comes from the
+        // argument as typed, not from the lowercased copy.
+        "try" => first
+            .split_once(':')
+            .map(|(_, path)| path)
+            .or(args.get(1).map(String::as_str))
+            .filter(|path| !path.is_empty())
+            .map_or(Mode::Configure, |path| Mode::TryOut(path.into())),
         "p" => inline_value
             .or(args.get(1).map(String::as_str))
             .and_then(|v| v.trim().parse::<isize>().ok())
@@ -127,6 +141,29 @@ mod tests {
     fn warm_flag_warms_up() {
         assert_eq!(parse(&["/warm"]), Mode::Warm);
         assert_eq!(parse(&["--WARM"]), Mode::Warm);
+    }
+
+    #[test]
+    fn try_flag_takes_a_config_path_as_the_next_argument() {
+        assert_eq!(
+            parse(&["/try", r"C:\Temp\Aur Savr\a.toml"]),
+            Mode::TryOut(r"C:\Temp\Aur Savr\a.toml".into())
+        );
+    }
+
+    #[test]
+    fn try_flag_keeps_the_case_and_colons_of_an_inline_path() {
+        assert_eq!(
+            parse(&[r"/TRY:C:\Temp\Mixed.toml"]),
+            Mode::TryOut(r"C:\Temp\Mixed.toml".into())
+        );
+    }
+
+    #[test]
+    fn try_flag_without_a_path_configures() {
+        assert_eq!(parse(&["/try"]), Mode::Configure);
+        assert_eq!(parse(&["/try:"]), Mode::Configure);
+        assert_eq!(parse(&["/try", ""]), Mode::Configure);
     }
 
     #[test]
