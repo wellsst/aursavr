@@ -1803,8 +1803,10 @@ fn fs_meteor_srgb(in: VsOut) -> @location(0) vec4<f32> {
 // The quad reaches this many radii from the centre: far enough for the halo
 // to have faded away.
 const MOON_REACH: f32 = 9.0;
-// How bright the lit face is, as light before the tone map.
-const MOON_LIGHT: f32 = 1.8;
+// How bright the lit face is, as light before the tone map. (`encode`
+// squeezes the top of the range: anything much above 1 reads as flat white and
+// the face loses its texture, so it sits well below that.)
+const MOON_LIGHT: f32 = 0.75;
 
 // Where the moon's centre is on the screen, in screen heights, and its
 // radius: the inverse of sky_pos.
@@ -1854,6 +1856,29 @@ fn moon_sea(d: vec2<f32>) -> f32 {
     return min(dark, 1.0);
 }
 
+// The face's grain: bright highlands and a scatter of craters, as a factor
+// near 1 for the albedo. `d` is the position on the disc in radii. The
+// craters are one per cell of a grid 0.4 radii across, each with a darker
+// floor and a brighter rim, and are big enough to show at 3 px or more.
+fn moon_grain(d: vec2<f32>) -> f32 {
+    let mottle = fbm(d * 2.4 + vec2<f32>(5.3, 1.7), 4, 83u);
+    var grain = 0.72 + 0.56 * mottle;
+    let cell = vec2<i32>(floor(d * 2.5));
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let c = cell + vec2<i32>(dx, dy);
+            if (hash2(c, 91u) < 0.65) {
+                let at = (vec2<f32>(c) + 0.2 + 0.6 * vec2<f32>(hash2(c, 93u), hash2(c, 95u))) * 0.4;
+                let r = 0.07 + 0.09 * hash2(c, 97u);
+                let k = length(d - at) / r;
+                grain -= 0.22 * (1.0 - smoothstep(0.55, 0.95, k));
+                grain += 0.20 * smoothstep(0.7, 1.0, k) * (1.0 - smoothstep(1.0, 1.35, k));
+            }
+        }
+    }
+    return grain;
+}
+
 // The picture's light and, in w, how much of the picture the moon hides.
 fn moon_pixel(uv: vec2<f32>) -> vec4<f32> {
     let p = screen_pos(uv);
@@ -1878,12 +1903,15 @@ fn moon_pixel(uv: vec2<f32>) -> vec4<f32> {
     // The halo, brighter the fuller the moon, gone by the quad's edge.
     let beyond = max(dist - 1.0, 0.0);
     let fade = 1.0 - smoothstep(0.0, MOON_REACH, dist);
-    let halo = share * (0.20 * exp(-1.3 * beyond) + 0.03) * fade * fade;
+    let halo = share * (0.09 * exp(-1.8 * beyond) + 0.012) * fade * fade;
     // (It lies over the dark side of the disc too, so that side does not
     // stand out as a hole in the glow.)
     light += vec3<f32>(0.70, 0.80, 1.0) * halo;
     // The disc: pale, with dark seas, its unlit part only faintly there.
-    let albedo = 1.0 - 0.34 * moon_sea(d);
+    // Dark seas, the grain of highlands and craters, and a little darkening
+    // toward the edge so the disc reads as a ball.
+    let limb = 0.8 + 0.2 * sqrt(max(1.0 - dist * dist, 0.0));
+    let albedo = (1.0 - 0.45 * moon_sea(d)) * moon_grain(d) * limb;
     let face_light = vec3<f32>(1.0, 0.96, 0.88) * (MOON_LIGHT * albedo * lit)
         + vec3<f32>(0.008, 0.012, 0.028) * (1.0 - lit);
     // The aurora lies in front of the moon, so the unlit side only half hides
@@ -2003,6 +2031,8 @@ fn fs_planet_srgb(in: PlanetOut) -> @location(0) vec4<f32> {
 
 // (The output gamma stretches a faint tail: this looks about twice as wide.)
 const MILKY_WIDTH: f32 = 0.12;
+// The narrower, brighter body inside it.
+const MILKY_BODY: f32 = 0.05;
 
 @fragment
 fn fs_milky(in: VsOut) -> @location(0) vec4<f32> {
@@ -2013,19 +2043,25 @@ fn fs_milky(in: VsOut) -> @location(0) vec4<f32> {
     let across = dot(s, vec2<f32>(-dir.y, dir.x)) - u.milky_a.z;
     let along = dot(s, dir) - u.milky_b.x;
     // Outside the band there is nothing to work out.
-    let band = exp(-across * across / (2.0 * MILKY_WIDTH * MILKY_WIDTH));
+    // A broad faint wash around a narrower, brighter body, so it reads as a
+    // band with edges and not as a smudge.
+    let band = 0.35 * exp(-across * across / (2.0 * MILKY_WIDTH * MILKY_WIDTH))
+        + 0.65 * exp(-across * across / (2.0 * MILKY_BODY * MILKY_BODY));
     // Dim toward the horizon, where the haze is.
     let high = smoothstep(0.08, 0.5, p.y);
     if (band * high < 0.004) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let core = 0.45 + 0.55 * exp(-along * along / (2.0 * 0.45 * 0.45));
-    // Clouds of light and a thin dark lane that wanders down the middle.
-    let cloud = fbm(s * 5.0 + vec2<f32>(3.1, 7.7), 3, 61u);
-    let lane_at = 0.025 * (fbm(vec2<f32>(along * 3.0, 0.5), 2, 67u) - 0.5) * 4.0;
-    let lane = 1.0 - 0.5 * exp(-(across - lane_at) * (across - lane_at) / (2.0 * 0.03 * 0.03));
-    let density = band * high * core * lane * (0.25 + 1.1 * cloud);
-    var light = mix(vec3<f32>(0.55, 0.62, 0.85), vec3<f32>(0.95, 0.85, 0.72), core * core) * (0.0026 * density);
+    // Fine grain in the light, stretched along the band so it looks like
+    // streaks of dust and not round blotches; and a thin dark lane that
+    // wanders down the middle.
+    let q_band = vec2<f32>(along * 4.0, across * 14.0);
+    let cloud = fbm(q_band + vec2<f32>(3.1, 7.7), 3, 61u);
+    let lane_at = 0.02 * (fbm(vec2<f32>(along * 3.0, 0.5), 2, 67u) - 0.5) * 4.0;
+    let lane = 1.0 - 0.45 * exp(-(across - lane_at) * (across - lane_at) / (2.0 * 0.018 * 0.018));
+    let density = band * high * core * lane * (0.8 + 0.5 * cloud);
+    var light = mix(vec3<f32>(0.55, 0.62, 0.85), vec3<f32>(0.95, 0.85, 0.72), core * core) * (0.0022 * density);
     // Faint stars, like the sky's own: a soft point at a jittered place in a
     // cell of the sky (4 texels across, the point at least a texel inside
     // it), so one drifting across a texel boundary fades from one texel to
