@@ -164,6 +164,9 @@ pub struct SceneParams {
     pub window: f32,
     /// The share of the fairy lights that are lit, 0 to 1.
     pub lights: f32,
+    /// The Christmas village's second cabin, 0 (not there) to 1: how brightly
+    /// its windows shine. It stands only where the first cabin does.
+    pub village: f32,
     /// The shooting star in flight, if any.
     pub meteor: Option<Meteor>,
     /// The firework bursts showing now.
@@ -273,6 +276,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         near_fade: near.fade,
         window: 0.0,
         lights: 0.0,
+        village: 0.0,
         meteor: None,
         bursts: [None; LANES],
         snow: 0.0,
@@ -299,6 +303,7 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     let today = occasion(date);
     p.window = today.window;
     p.lights = today.lights;
+    p.village = today.village;
     p.meteor = meteor(t, today.meteors_per_minute, p.seed);
     p.bursts = fireworks(t, today.fireworks_per_minute, today.burst_radius, p.seed);
     p.snow = today.snow;
@@ -585,7 +590,7 @@ mod tests {
             p
         };
         let on = dressed(Realism::Realistic, Occasions::Auto, christmas);
-        assert_eq!((on.window, on.lights), (1.0, 1.0));
+        assert_eq!((on.window, on.lights, on.village), (1.0, 1.0, 1.0));
         for off in [
             dressed(Realism::Realistic, Occasions::Off, christmas),
             dressed(Realism::Realistic, Occasions::Auto, None),
@@ -594,6 +599,19 @@ mod tests {
         }
         let efficient = dressed(Realism::Efficient, Occasions::Auto, christmas);
         assert_eq!((efficient.window, efficient.lights, efficient.meteor), (0.0, 0.0, None));
+        assert_eq!(efficient.village, 0.0);
+    }
+
+    #[test]
+    fn decorate_builds_the_village_after_the_20th_of_december() {
+        let at = |month, day| {
+            let mut p = scene_params(&cfg(), 0.0, 1);
+            p.realism = Realism::Realistic;
+            decorate(&mut p, Occasions::Auto, Some(Date { month, day }), 0.0);
+            p.village
+        };
+        assert_eq!((at(12, 19), at(12, 20), at(12, 25)), (0.0, 0.2, 1.0));
+        assert!(at(1, 16) > 0.0 && at(1, 19) == 0.0);
     }
 
     #[test]

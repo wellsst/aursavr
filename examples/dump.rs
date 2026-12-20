@@ -250,6 +250,7 @@ fn main() {
             near_fade: near[2],
             window: 0.0,
             lights: 0.0,
+            village: 0.0,
             meteor: None,
             bursts: [None; 3],
             snow: 0.0,

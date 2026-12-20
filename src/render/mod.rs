@@ -69,7 +69,9 @@ struct Uniforms {
     loop_clock: f32,
     fireflies: f32,
     halloween: f32,
-    _halloween_pad: [f32; 2],
+    /// How brightly the Christmas village's second cabin shines; 0 for none.
+    village: f32,
+    _village_pad: f32,
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
     /// The moon's place (x, y), radius and phase; radius 0 when there is none.
@@ -177,7 +179,9 @@ impl Uniforms {
             // (The snowfield is snow all year: none there.)
             fireflies: if real && p.horizon != Horizon::Flat { p.fireflies } else { 0.0 },
             halloween: if real { p.halloween } else { 0.0 },
-            _halloween_pad: [0.0; 2],
+            // (The village stands where the first cabin does, in the shader.)
+            village: if real { p.village } else { 0.0 },
+            _village_pad: 0.0,
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             moon_place: moon.map_or([0.0; 4], |m| [m.place[0], m.place[1], m.radius, m.phase]),
             flock_place: flock.map_or([0.0; 4], |f| [f.y, f.dir, f.progress, f.size]),

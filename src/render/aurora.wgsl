@@ -64,8 +64,8 @@ struct Uniforms {
     loop_clock: f32,     // where the flakes' and fireflies' loop is, 0..1
     fireflies: f32,      // how many of the fireflies are out, 0..1
     halloween: f32,      // how far into Halloween it is, 0..1
-    halloween_pad0: f32,
-    halloween_pad1: f32,
+    village: f32,        // the village's second cabin: 0 none .. 1 (see lodge_x)
+    village_pad: f32,
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     moon_place: vec4<f32>,   // x (a fraction of the width), y, radius, phase; radius 0 for none
     flock_place: vec4<f32>,  // the geese's height, heading, progress across the sky, wingspan
@@ -482,19 +482,72 @@ fn cabin_x(offset: f32) -> f32 {
     return clamp(x, -reach, reach);
 }
 
+// ---- the village's lodge -------------------------------------------------
+//
+// From 20 December (u.village > 0) a second, bigger cabin stands beside the
+// first, with a conifer on each side, to make a small Christmas village. It
+// is built like the first: part of the near layer's outline, its windows and
+// lights painted over it (see decorate_lodge).
+
+const LODGE_HW: f32 = 0.038;
+const LODGE_EAVES: f32 = 0.027;
+const LODGE_RIDGE: f32 = 0.056;
+const LODGE_TREE_A: vec3<f32> = vec3<f32>(0.075, 0.072, 0.021);  // x, height, half-width
+const LODGE_TREE_B: vec3<f32> = vec3<f32>(-0.07, 0.05, 0.016);
+const LODGE_WINDOW_A: vec2<f32> = vec2<f32>(0.016, 0.015);
+const LODGE_WINDOW_B: vec2<f32> = vec2<f32>(-0.017, 0.015);
+const LODGE_GAP: f32 = 0.2;   // between the two cabins' middles
+
+fn lodge_roof(x: f32) -> f32 {
+    return LODGE_EAVES + (LODGE_RIDGE - LODGE_EAVES) * (1.0 - abs(x) / LODGE_HW);
+}
+
+// How high the lodge's yard stands at x; -1 where there is nothing.
+fn lodge_height(x: f32) -> f32 {
+    var h = max(yard_tree(x, LODGE_TREE_A), yard_tree(x, LODGE_TREE_B));
+    if (abs(x) < LODGE_HW) {
+        h = max(h, lodge_roof(x));
+    }
+    if (x > -0.025 && x < -0.017) {
+        h = max(h, 0.058); // the chimney
+    }
+    return h;
+}
+
+// Where the lodge stands when the first cabin stands at `home`: out towards
+// the screen's edge (the bank, on the lake), or the other side if that would
+// put it off the screen. Closer on a narrow screen.
+fn lodge_x(home: f32) -> f32 {
+    let aspect = u.res.x / u.res.y;
+    let gap = clamp(0.3 * aspect, 0.12, LODGE_GAP);
+    let reach = max(0.5 * aspect - CLEARING, 0.0);
+    let away = select(-1.0, 1.0, home >= 0.0);
+    let x = home + away * gap;
+    return select(home - away * gap, x, abs(x) <= reach);
+}
+
 // The near layer's height at screen x on the stretch at `offset`, with the
-// cabin yard in it when there is one.
+// cabin yard in it when there is one, and the lodge's beside it.
 fn near_land(x: f32, offset: f32) -> f32 {
     var home = 0.0;
+    var lodge = 0.0;
     var clear = vec2<f32>(0.0);
     if (u.window > 0.0) {
         home = cabin_x(offset);
         clear = vec2<f32>(home + offset, CLEARING);
+        if (u.village > 0.0) {
+            lodge = lodge_x(home);
+            // One clearing for both yards.
+            clear = vec2<f32>(0.5 * (home + lodge) + offset, 0.5 * abs(lodge - home) + CLEARING);
+        }
     }
     // (One call for both cases: each copy of the land is slow to compile.)
     var h = land_height(x + offset, 2, clear);
     if (u.window > 0.0) {
         h = max(h, near_ground(home + offset) + yard_height(x - home));
+        if (u.village > 0.0) {
+            h = max(h, near_ground(lodge + offset) + lodge_height(x - lodge));
+        }
     }
     return h;
 }
@@ -507,15 +560,16 @@ fn to_target(c: vec3<f32>, srgb: bool) -> vec3<f32> {
 const WINDOW_AT: vec2<f32> = vec2<f32>(-0.011, 0.012);
 const WINDOW_HW: f32 = 0.0065;
 
-// The warm window and its glow, over the encoded colour `c` at `q`.
-fn window_over(c_in: vec3<f32>, q: vec2<f32>, px: f32) -> vec3<f32> {
-    let away = q - WINDOW_AT;
-    var c = c_in + vec3<f32>(0.2, 0.11, 0.03) * (u.window * exp(-dot(away, away) / (0.016 * 0.016)));
+// A warm window at `at`, shining at strength `power`, and its glow, over the
+// encoded colour `c` at `q`.
+fn window_over(c_in: vec3<f32>, q: vec2<f32>, at: vec2<f32>, power: f32, px: f32) -> vec3<f32> {
+    let away = q - at;
+    var c = c_in + vec3<f32>(0.2, 0.11, 0.03) * (power * exp(-dot(away, away) / (0.016 * 0.016)));
     let edge = max(abs(away.x), abs(away.y)) - WINDOW_HW;
     let pane = 1.0 - smoothstep(-0.5 * px, 0.5 * px, edge);
     // The glazing bars.
     let bar = 1.0 - smoothstep(0.0004, 0.0004 + px, min(abs(away.x), abs(away.y)));
-    let light = vec3<f32>(1.0, 0.74, 0.38) * ((0.35 + 0.65 * u.window) * (1.0 - 0.4 * bar));
+    let light = vec3<f32>(1.0, 0.74, 0.38) * ((0.35 + 0.65 * power) * (1.0 - 0.4 * bar));
     c = mix(c, light, pane);
     return c;
 }
@@ -593,11 +647,43 @@ fn decorate(c_in: vec3<f32>, p: vec2<f32>, cabin: vec2<f32>, dark: vec3<f32>, px
         c = mix(c, dark, inside);
     }
     var seen = select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), srgb);
-    seen = window_over(seen, q, px);
+    seen = window_over(seen, q, WINDOW_AT, u.window, px);
     if (u.lights > 0.0) {
         seen = roof_bulbs(seen, q, px);
         seen = tree_bulbs(seen, q, TREE_A, 5.0, 1, px);
         seen = tree_bulbs(seen, q, TREE_B, 3.0, 2, px);
+    }
+    return to_target(seen, srgb);
+}
+
+// Bulbs just under the lodge's two roof slopes.
+fn lodge_bulbs(c: vec3<f32>, q: vec2<f32>, px: f32) -> vec3<f32> {
+    let k = clamp(round(q.x / 0.0085), -4.0, 4.0);
+    let x = k * 0.0085;
+    return bulb(c, q - vec2<f32>(x, lodge_roof(x) - 0.004), vec2<i32>(i32(k), 9), px);
+}
+
+// The lodge's paint over one stretch's colour `c_in`, as `decorate` does the
+// cabin's: `lodge` is where that stretch's lodge stands (x, foot).
+fn decorate_lodge(c_in: vec3<f32>, p: vec2<f32>, lodge: vec2<f32>, dark: vec3<f32>, px: f32, srgb: bool) -> vec3<f32> {
+    let q = p - lodge;
+    if (abs(q.x) >= YARD_HW || q.y < -0.02 || q.y > 0.1) {
+        return c_in;
+    }
+    var c = c_in;
+    if (u.horizon == 2u) {
+        let top = lodge_height(q.x);
+        let soft = clamp(0.25 * abs(lodge_height(q.x + px) - lodge_height(q.x - px)), px, 4.0 * px);
+        let inside = smoothstep(-px, 0.0, q.y) * (1.0 - smoothstep(top - soft, top + soft, q.y));
+        c = mix(c, dark, inside);
+    }
+    var seen = select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), srgb);
+    seen = window_over(seen, q, LODGE_WINDOW_A, u.village, px);
+    seen = window_over(seen, q, LODGE_WINDOW_B, u.village, px);
+    if (u.lights > 0.0) {
+        seen = lodge_bulbs(seen, q, px);
+        seen = tree_bulbs(seen, q, LODGE_TREE_A, 4.0, 3, px);
+        seen = tree_bulbs(seen, q, LODGE_TREE_B, 3.0, 4, px);
     }
     return to_target(seen, srgb);
 }
@@ -1510,6 +1596,8 @@ struct LandOut {
     // Where the cabin stands (x, foot) on the stretch the near land is on,
     // then on the one it is fading to (zeroes when there is no cabin).
     @location(8) cabin: vec4<f32>,
+    // The same for the village's lodge (zeroes when there is none).
+    @location(11) lodge: vec4<f32>,
     // The near ground's snow as the target stores it, and its dither step
     // (zeroes when none lies).
     @location(9) snow: vec3<f32>,
@@ -1563,6 +1651,12 @@ fn land_vertex(i: u32, srgb: bool) -> LandOut {
         let from_x = cabin_x(u.near_from);
         let to_x = cabin_x(u.near_to);
         out.cabin = vec4<f32>(from_x, near_ground(from_x + u.near_from), to_x, near_ground(to_x + u.near_to));
+    }
+    out.lodge = vec4<f32>(0.0);
+    if (u.window > 0.0 && u.village > 0.0) {
+        let from_x = lodge_x(cabin_x(u.near_from));
+        let to_x = lodge_x(cabin_x(u.near_to));
+        out.lodge = vec4<f32>(from_x, near_ground(from_x + u.near_from), to_x, near_ground(to_x + u.near_to));
     }
     return out;
 }
@@ -1707,6 +1801,9 @@ fn land_pixel(in: LandOut, srgb: bool) -> vec4<f32> {
     var c = land_color(in, p.xy, x, last, tops, px, dither, false, srgb);
     if (u.window > 0.0) {
         c = decorate(c, p.xy, in.cabin.xy, in.tone1, px, srgb);
+        if (u.village > 0.0) {
+            c = decorate_lodge(c, p.xy, in.lodge.xy, in.tone1, px, srgb);
+        }
     }
     // While the near land fades, the picture is a mix of the two stretches'
     // pictures: everything but the near layer is the same in both, so this is
@@ -1715,6 +1812,9 @@ fn land_pixel(in: LandOut, srgb: bool) -> vec4<f32> {
         var next = land_color(in, p.xy, x, last, tops_to, px, dither, true, srgb);
         if (u.window > 0.0) {
             next = decorate(next, p.xy, in.cabin.zw, in.tone1, px, srgb);
+            if (u.village > 0.0) {
+                next = decorate_lodge(next, p.xy, in.lodge.zw, in.tone1, px, srgb);
+            }
         }
         c = mix(c, next, u.near_fade);
     }

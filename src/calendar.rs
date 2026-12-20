@@ -15,6 +15,9 @@ pub struct Occasion {
     pub window: f32,
     /// The share of the fairy lights that are lit, 0 to 1.
     pub lights: f32,
+    /// The Christmas village's second cabin, 0 (not there) to 1: how brightly
+    /// its windows shine.
+    pub village: f32,
     /// Shooting stars per minute, on average, on each screen.
     pub meteors_per_minute: f32,
     /// Firework bursts per minute, on average, on each screen.
@@ -38,6 +41,7 @@ impl Occasion {
     pub const NONE: Occasion = Occasion {
         window: 0.0,
         lights: 0.0,
+        village: 0.0,
         meteors_per_minute: 0.0,
         fireworks_per_minute: 0.0,
         burst_radius: 0.0,
@@ -172,6 +176,7 @@ pub fn occasion(date: Date) -> Occasion {
     Occasion {
         window: window(date),
         lights: lights(date),
+        village: village(date),
         meteors_per_minute: meteor_rate(date),
         fireworks_per_minute,
         burst_radius,
@@ -196,14 +201,25 @@ fn window(date: Date) -> f32 {
     }
 }
 
+/// The village's second cabin: out on 20 December, with brighter windows each
+/// night to Christmas, then fading slowly, a last glimmer on 18 January.
+fn village(date: Date) -> f32 {
+    match (date.month, date.day) {
+        (12, d @ 20..=24) => 0.2 + 0.16 * f32::from(d - 20),
+        (12, 25..=31) => 1.0,
+        (1, d @ 1..=18) => 1.0 - f32::from(d) / 19.0,
+        _ => 0.0,
+    }
+}
+
 /// Twelve nights of more lights up to Christmas, a little thinner towards
-/// New Year, then going out to the last on 5 January.
+/// New Year, then going out slowly to the last on 17 January.
 fn lights(date: Date) -> f32 {
     match (date.month, date.day) {
         (12, d @ 13..=24) => f32::from(d - 12) / 13.0,
         (12, 25 | 26) => 1.0,
         (12, d @ 27..=31) => 1.0 - 0.04 * f32::from(d - 26),
-        (1, d @ 1..=5) => [0.65, 0.5, 0.35, 0.2, 0.08][usize::from(d - 1)],
+        (1, d @ 1..=17) => 0.8 * (1.0 - f32::from(d) / 18.0),
         _ => 0.0,
     }
 }
@@ -376,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn lights_rise_nightly_then_fall_to_none() {
+    fn lights_rise_nightly_then_fade_slowly_to_none_by_mid_january() {
         assert_eq!(on(12, 12).lights, 0.0);
         for day in 13..=24 {
             assert!(close(on(12, day).lights, f32::from(day - 12) / 13.0), "12-{day}");
@@ -384,10 +400,30 @@ mod tests {
         assert_eq!((on(12, 25).lights, on(12, 26).lights), (1.0, 1.0));
         assert!(close(on(12, 27).lights, 0.96));
         assert!(close(on(12, 31).lights, 0.8));
-        for (day, want) in [(1, 0.65), (2, 0.5), (3, 0.35), (4, 0.2), (5, 0.08), (6, 0.0)] {
-            assert!(close(on(1, day).lights, want), "1-{day}: {}", on(1, day).lights);
+        // Then a little less each night, the last of them on the 17th.
+        for day in 1..=17 {
+            assert!(close(on(1, day).lights, 0.8 * (1.0 - f32::from(day) / 18.0)), "1-{day}");
         }
+        assert!(on(1, 17).lights > 0.0 && on(1, 15).lights > on(1, 16).lights);
+        assert_eq!(on(1, 18).lights, 0.0);
         assert_eq!(on(6, 24).lights, 0.0);
+    }
+
+    #[test]
+    fn the_village_comes_out_on_the_20th_and_fades_away_slowly_by_the_19th_of_january() {
+        let village = |m, d| on(m, d).village;
+        assert_eq!((village(12, 19), village(12, 1), village(7, 4)), (0.0, 0.0, 0.0));
+        // Brighter each night to Christmas.
+        for (day, want) in [(20, 0.2), (21, 0.36), (22, 0.52), (23, 0.68), (24, 0.84), (25, 1.0)] {
+            assert!(close(village(12, day), want), "12-{day}: {}", village(12, day));
+        }
+        assert_eq!((village(12, 28), village(12, 31)), (1.0, 1.0));
+        // Then a little less each night, still there past the middle of January.
+        for day in 1..=18 {
+            assert!(close(village(1, day), 1.0 - f32::from(day) / 19.0), "1-{day}");
+        }
+        assert!(village(1, 15) > 0.2 && village(1, 18) > 0.0);
+        assert_eq!((village(1, 19), village(2, 1)), (0.0, 0.0));
     }
 
     #[test]

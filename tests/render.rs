@@ -33,6 +33,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         near_fade: 0.0,
         window: 0.0,
         lights: 0.0,
+        village: 0.0,
         meteor: None,
         bursts: [None; 3],
         snow: 0.0,
@@ -977,6 +978,91 @@ fn a_fade_with_the_cabin_has_no_step() {
     let size = (640u32, 360u32);
     for hz in [Horizon::Forest, Horizon::Flat, Horizon::Lake] {
         let base = SceneParams { window: 1.0, lights: 1.0, ..realistic(hz) };
+        let mut shot = |near_from, near_to, near_fade| {
+            let p = SceneParams { near_from, near_to, near_fade, ..base };
+            scene(&gpu, &mut renderer, &p, size)
+        };
+        let (hold_a, hold_b) = (shot(0.0, 0.0, 0.0), shot(4.0, 4.0, 0.0));
+        let start = changed_pixels(&hold_a, &shot(0.0, 4.0, 1e-6));
+        let end = changed_pixels(&hold_b, &shot(0.0, 4.0, 1.0));
+        assert_eq!((start, end), (0, 0), "{hz:?}: a step at a fade's end");
+    }
+}
+
+/// The village's second cabin, lit, beside the first, on every horizon.
+#[test]
+fn the_village_adds_a_lit_lodge_beside_the_cabin() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    for size in [(1280u32, 720u32), (640, 360), (360, 640)] {
+        for hz in Horizon::ALL {
+            let base = SceneParams { window: 1.0, ..realistic(hz) };
+            let one = scene(&gpu, &mut renderer, &base, size);
+            let two = scene(&gpu, &mut renderer, &SceneParams { village: 1.0, ..base }, size);
+            let sky = (size.1 * 6 / 10) as usize * (size.0 * 4) as usize;
+            assert!(one[..sky] == two[..sky], "{hz:?} {size:?}: the village reaches the sky");
+            let changed = changed_pixels(&one, &two);
+            assert!(changed >= 150, "{hz:?} {size:?}: no second cabin ({changed} pixels)");
+            let (first, both) = (warm(&one, size), warm(&two, size));
+            assert!(both.len() >= first.len() + 6, "{hz:?} {size:?}: no second lit window");
+            // A window well away from the first cabin's, and on the screen.
+            let mid = first.iter().map(|&(x, _)| f64::from(x)).sum::<f64>() / first.len() as f64;
+            let apart = f64::from(size.1) * 0.1;
+            assert!(
+                both.iter().any(|&(x, _)| (f64::from(x) - mid).abs() > apart),
+                "{hz:?} {size:?}: the second window is beside the first"
+            );
+            assert!(
+                both.iter().all(|&(x, _)| x > size.0 / 40 && x < size.0 - size.0 / 40),
+                "{hz:?} {size:?}: a window is at the screen's edge"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_village_needs_the_cabin_and_the_realistic_look() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in Horizon::ALL {
+        let bare = realistic(hz);
+        let alone = scene(&gpu, &mut renderer, &SceneParams { village: 1.0, ..bare }, size);
+        assert!(alone == scene(&gpu, &mut renderer, &bare, size), "{hz:?}: a lodge with no cabin");
+        let efficient = params(6, hz);
+        let dressed = SceneParams { window: 1.0, village: 1.0, lights: 1.0, ..efficient };
+        assert!(
+            render(&gpu, &mut renderer, &efficient) == render(&gpu, &mut renderer, &dressed),
+            "{hz:?}: Efficient shows the village"
+        );
+    }
+}
+
+#[test]
+fn a_dim_village_is_dimmer() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let mut red = |village| {
+        let p = SceneParams { window: 1.0, village, ..realistic(Horizon::Pines) };
+        let px = scene(&gpu, &mut renderer, &p, size);
+        px.chunks_exact(4).map(|c| u64::from(c[0])).sum::<u64>()
+    };
+    let (dim, full) = (red(0.2), red(1.0));
+    assert!(dim < full, "dim {dim} is not below full {full}");
+}
+
+#[test]
+fn a_fade_with_the_village_has_no_step() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    for hz in Horizon::ALL {
+        let base = SceneParams { window: 1.0, village: 1.0, lights: 1.0, ..realistic(hz) };
         let mut shot = |near_from, near_to, near_fade| {
             let p = SceneParams { near_from, near_to, near_fade, ..base };
             scene(&gpu, &mut renderer, &p, size)
