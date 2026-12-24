@@ -25,6 +25,9 @@ pub struct Flock {
     /// Whether this is an owl (one bird, `count == 1`, with broad wings and
     /// a slow beat) and not geese.
     pub owl: bool,
+    /// Whether this is Father Christmas's sleigh: `count` is then the sleigh
+    /// and the reindeer drawing it (so one less than that many reindeer).
+    pub sleigh: bool,
 }
 
 /// An owl gliding across the sky, as it is at this moment.
@@ -113,6 +116,7 @@ pub fn flock(t: f32, per_hour: f32, seed: u32) -> Option<Flock> {
         count: 5 + (unit(8) * 5.0) as u32,
         beat: ((age * beats_per_second).fract()) as f32,
         owl: false,
+        sleigh: false,
     })
 }
 
@@ -144,10 +148,45 @@ pub fn owl(t: f32, per_hour: f32, seed: u32) -> Option<Owl> {
     })
 }
 
+/// The sleigh and its six reindeer, drawn as seven things in a line.
+pub const SLEIGH_TEAM: u32 = 7;
+
+/// Father Christmas's sleigh in the sky at wall-clock time `t` seconds, if
+/// any, with `per_hour` of them on average (12 is one in every slot). It
+/// crosses in about a minute, a little lower than geese, the reindeer
+/// bounding in front of it.
+pub fn sleigh(t: f32, per_hour: f32, seed: u32) -> Option<Flock> {
+    if !(per_hour > 0.0 && t.is_finite()) {
+        return None;
+    }
+    let t = f64::from(t).max(0.0);
+    let slot = (t / SLOT).floor();
+    let unit = |salt: u32| stretch_unit(seed, slot as u32, 0x3c6e_f372 ^ salt);
+    if unit(1) >= (f64::from(per_hour) * SLOT / 3600.0).min(1.0) {
+        return None;
+    }
+    let life = 50.0 + 20.0 * unit(2);
+    let age = t - slot * SLOT - unit(3) * (SLOT - life);
+    if !(0.0..life).contains(&age) {
+        return None;
+    }
+    Some(Flock {
+        y: (0.5 + 0.3 * unit(5)) as f32,
+        dir: if unit(6) < 0.5 { -1.0 } else { 1.0 },
+        progress: (age / life) as f32,
+        size: 0.024,
+        count: SLEIGH_TEAM,
+        // The reindeer's stride: a bound about twice a second.
+        beat: (age * 2.0).fract() as f32,
+        owl: false,
+        sleigh: true,
+    })
+}
+
 impl From<Owl> for Flock {
     /// An owl is drawn as a flock of one, with the owl's own wings.
     fn from(o: Owl) -> Flock {
-        Flock { y: o.y, dir: o.dir, progress: o.progress, size: o.size, count: 1, beat: o.beat, owl: true }
+        Flock { y: o.y, dir: o.dir, progress: o.progress, size: o.size, count: 1, beat: o.beat, owl: true, sleigh: false }
     }
 }
 
@@ -348,6 +387,47 @@ mod tests {
             flying = now;
         }
         n
+    }
+
+    #[test]
+    fn the_sleigh_crosses_in_about_a_minute_with_its_team_and_is_off_the_screen_at_both_ends() {
+        let (mut lengths, mut run) = (Vec::new(), 0.0f64);
+        let mut last = None::<Flock>;
+        for i in 0..72_000 {
+            match sleigh(i as f32 * 0.5, 12.0, 3) {
+                Some(f) => {
+                    if run == 0.0 {
+                        assert!(f.progress < 0.02, "the sleigh appeared in mid-sky");
+                    }
+                    assert!(f.sleigh && !f.owl && f.count == SLEIGH_TEAM, "{f:?}");
+                    assert!((0.5..=0.8).contains(&f.y), "y {}", f.y);
+                    assert!(f.dir == 1.0 || f.dir == -1.0);
+                    assert!((0.0..1.0).contains(&f.beat));
+                    run += 0.5;
+                    last = Some(f);
+                }
+                None if run > 0.0 => {
+                    lengths.push(run);
+                    assert!(last.unwrap().progress > 0.95, "left early");
+                    run = 0.0;
+                }
+                None => {}
+            }
+        }
+        assert!(lengths.len() >= 100, "{} crossings in 10 hours at 12 an hour", lengths.len());
+        for l in lengths {
+            assert!((49.5..=70.5).contains(&l), "a crossing of {l} s");
+        }
+    }
+
+    #[test]
+    fn the_sleigh_follows_its_rate_and_never_comes_unasked() {
+        let few = passes(|t| sleigh(t, 3.0, 7), 20);
+        assert!((30..=90).contains(&few), "{few} sleighs in 20 hours at 3 an hour");
+        for rate in [0.0, -1.0, f32::NAN] {
+            assert_eq!(passes(|t| sleigh(t, rate, 7), 5), 0, "sleigh at {rate}");
+        }
+        assert!(sleigh(f32::NAN, 12.0, 7).is_none() && sleigh(f32::INFINITY, 12.0, 7).is_none());
     }
 
     #[test]

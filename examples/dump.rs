@@ -166,6 +166,9 @@ fn main() {
     // it there is none, so a dump is the same on any night.
     // AURSAVR_GEESE=1 puts a flock of seven mid-way across the sky.
     let forced_flock = std::env::var("AURSAVR_GEESE").as_deref() == Ok("1");
+    // AURSAVR_SLEIGH=<progress> puts Father Christmas's sleigh that far
+    // across the sky (0.5 is mid-way, heading right).
+    let forced_sleigh: Option<f32> = std::env::var("AURSAVR_SLEIGH").ok().and_then(|v| v.parse().ok());
     // AURSAVR_OWL=1 puts an owl mid-way across the sky (geese win if both).
     let forced_owl = std::env::var("AURSAVR_OWL").as_deref() == Ok("1");
     // AURSAVR_DEER=1 or AURSAVR_FOX=1 stands one on the near ground, at
@@ -294,6 +297,7 @@ fn main() {
                 count: 1,
                 beat: (time * 1.5).fract(),
                 owl: true,
+                sleigh: false,
             });
         }
         if let Some((y, sunk)) = forced_loon {
@@ -325,6 +329,19 @@ fn main() {
                 count: 7,
                 beat: (time * 0.37).fract(),
                 owl: false,
+                sleigh: false,
+            });
+        }
+        if let Some(progress) = forced_sleigh {
+            params.flock = Some(aursavr::wildlife::Flock {
+                y: 0.62,
+                dir: 1.0,
+                progress,
+                size: 0.024,
+                count: aursavr::wildlife::SLEIGH_TEAM,
+                beat: (time * 2.0).fract(),
+                owl: false,
+                sleigh: true,
             });
         }
         if forced_meteor.is_some() {

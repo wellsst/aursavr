@@ -2203,10 +2203,16 @@ struct GooseOut {
     // One target pixel in half wingspans, where its wings are in their beat
     // (-1 down .. 1 up), and how much of it is there.
     @location(1) @interpolate(flat) look: vec3<f32>,
+    // The sleigh's parts only: which one (0 a reindeer, 1 the leader with the
+    // red nose, 2 the sleigh) and where its stride is (0..1).
+    @location(2) @interpolate(flat) part: vec2<f32>,
 };
 
 @vertex
 fn vs_goose(@builtin(vertex_index) i: u32) -> GooseOut {
+    if (u.flock_more.w > 0.5) {
+        return sleigh_vertex(i);
+    }
     let n = i / 6u;
     let aspect = u.res.x / u.res.y;
     let dir = u.flock_place.y;
@@ -2230,11 +2236,165 @@ fn vs_goose(@builtin(vertex_index) i: u32) -> GooseOut {
     let k = band_corner(i % 6u);
     let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
     var out: GooseOut;
+    out.part = vec2<f32>(0.0);
     out.at = corner * vec2<f32>(1.15, 0.9);
     out.look = vec3<f32>(u.target_px / half, beat, 1.0);
     let p = centre + out.at * half;
     out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
     return out;
+}
+
+// ---- Father Christmas's sleigh -----------------------------------------
+//
+// The same flock draw, as seven quads in a line (u.flock_more.w is 1): quad 0
+// is the sleigh, the rest are six reindeer in three pairs ahead of it, the
+// first with a glowing red nose. The reindeer are the ground deer's
+// silhouette at a bounding stride. `flock_place.w` is a reindeer's half size;
+// everything else is in multiples of it. The whole team crosses with the
+// leader entering and the sleigh's sparkling trail leaving beyond the
+// screen's edges.
+
+fn sleigh_vertex(i: u32) -> GooseOut {
+    let n = i / 6u;
+    let aspect = u.res.x / u.res.y;
+    let dir = u.flock_place.y;
+    let size = u.flock_place.w;
+    // The leader's place. The team and trail reach about 14 sizes behind it.
+    let reach = 15.0 * size;
+    let lead = vec2<f32>(
+        dir * mix(-(0.5 * aspect + 0.05), 0.5 * aspect + reach + 0.05, u.flock_place.z),
+        u.flock_place.x);
+    let stride = u.flock_more.y;
+    var centre = lead;
+    var half = max(size, 2.0 * u.target_px);
+    var kind = 0.0;
+    var phase = fract(stride);
+    var span = vec2<f32>(-1.3, 1.3);
+    if (n == 0u) {
+        // The sleigh behind the three pairs, riding a little low.
+        half = max(1.7 * size, 2.0 * u.target_px);
+        centre = lead + vec2<f32>(-dir * 7.3 * size, -0.2 * size + 0.12 * size * sin(6.2831853 * stride));
+        kind = 2.0;
+        // (Its sparkling trail runs far behind it, to the left for heading right.)
+        span = vec2<f32>(-3.6, 1.5);
+    } else {
+        let k = n - 1u;
+        let col = f32(k / 2u);
+        let row = f32(k & 1u);
+        phase = fract(stride + 0.13 * col + 0.07 * row);
+        // The second of each pair is a little ahead and higher (it is further
+        // off). Each bounds on its own beat.
+        let bound = 0.3 * size * sin(6.2831853 * fract(stride + 0.3 * col + 0.5 * row));
+        centre = lead + vec2<f32>(dir * (0.4 * row - 2.1 * col) * size, (0.15 * row + 0.2 * (1.0 - col) * 0.0) * size + bound);
+        kind = select(0.0, 1.0, n == 1u);
+    }
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+    var out: GooseOut;
+    // `at` is where the pixel is from the quad's middle in half sizes, y up
+    // (x already turned the way it is going, for the pixel stage to undo).
+    out.at = vec2<f32>(dir * mix(span.x, span.y, 0.5 * (corner.x + 1.0)), corner.y * 0.95);
+    out.look = vec3<f32>(u.target_px / half, 0.0, 1.0);
+    out.part = vec2<f32>(kind, phase);
+    let p = centre + out.at * half;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+fn cover_of(d: f32, px: f32) -> f32 {
+    return 1.0 - smoothstep(-px, px, d);
+}
+
+// The sleigh: runners, a curled body, Santa and his sack, in the sleigh's
+// half lengths with the front to the right. Returns the dark parts' coverage
+// in x, the sack's in y, the red coat and hat's in z and the white trim's in w.
+fn sleigh_cover(q: vec2<f32>, px: f32) -> vec4<f32> {
+    var d = sd_capsule(q, vec2<f32>(-0.62, -0.14), vec2<f32>(0.62, -0.14), 0.2);
+    d = min(d, sd_capsule(q, vec2<f32>(0.74, -0.05), vec2<f32>(0.98, 0.28), 0.07));
+    d = min(d, sd_capsule(q, vec2<f32>(-0.74, -0.05), vec2<f32>(-0.82, 0.14), 0.07));
+    d = min(d, sd_capsule(q, vec2<f32>(-0.82, -0.62), vec2<f32>(0.78, -0.62), 0.045));
+    d = min(d, sd_capsule(q, vec2<f32>(0.78, -0.62), vec2<f32>(1.0, -0.40), 0.045));
+    d = min(d, sd_capsule(q, vec2<f32>(-0.82, -0.62), vec2<f32>(-0.9, -0.46), 0.045));
+    d = min(d, sd_capsule(q, vec2<f32>(-0.45, -0.62), vec2<f32>(-0.45, -0.3), 0.035));
+    d = min(d, sd_capsule(q, vec2<f32>(0.4, -0.62), vec2<f32>(0.4, -0.3), 0.035));
+    let sack = sd_ellipse(q, vec2<f32>(-0.55, 0.16), vec2<f32>(0.24, 0.28));
+    let coat = min(
+        sd_ellipse(q, vec2<f32>(-0.02, 0.2), vec2<f32>(0.26, 0.3)),
+        sd_capsule(q, vec2<f32>(-0.04, 0.62), vec2<f32>(-0.36, 0.5), 0.1));
+    let head = length(q - vec2<f32>(0.0, 0.54)) - 0.11;
+    let trim = min(
+        length(q - vec2<f32>(-0.42, 0.48)) - 0.065,
+        sd_capsule(q, vec2<f32>(0.1, 0.5), vec2<f32>(0.07, 0.4), 0.06));
+    return vec4<f32>(cover_of(d, px), cover_of(sack, px), cover_of(min(coat, head), px), cover_of(trim, px));
+}
+
+// Sparkling dust behind the sleigh, in its half lengths: gold points that
+// twinkle and thin out with distance. Light (it adds, covering nothing).
+fn sleigh_dust(q: vec2<f32>, time: f32) -> f32 {
+    let s = -q.x - 0.9;
+    if (s <= 0.0) {
+        return 0.0;
+    }
+    let cell = i32(floor(s / 0.2));
+    var light = 0.0;
+    for (var k = -1; k <= 1; k++) {
+        let id = cell + k;
+        if (id < 0) {
+            continue;
+        }
+        let h1 = hash2(vec2<i32>(id, 5), 7101u);
+        let h2 = hash2(vec2<i32>(id, 6), 7101u);
+        let along = (f32(id) + h1) * 0.2;
+        let at = vec2<f32>(-(0.9 + along), -0.4 + (h2 - 0.5) * 0.5);
+        let away = q - at;
+        let twinkle = 0.5 + 0.5 * sin(6.2831853 * (3.0 * time + 7.0 * h1));
+        // Thinner with distance, and gone before the quad's far end so that
+        // no edge shows.
+        let fade = exp(-along / 1.6) * (1.0 - smoothstep(1.9, 2.5, along));
+        light += twinkle * fade * (exp(-dot(away, away) / 0.005) + 0.3 * exp(-dot(away, away) / 0.012));
+    }
+    return light;
+}
+
+fn sleigh_pixel(in: GooseOut, srgb: bool) -> vec4<f32> {
+    let px = in.look.x;
+    let dir = u.flock_place.y;
+    let q = vec2<f32>(in.at.x * dir, in.at.y);
+    let dark = vec3<f32>(0.02, 0.025, 0.04);
+    var col = dark;
+    var cover = 0.0;
+    var glow = vec3<f32>(0.0);
+    if (in.part.x > 1.5) {
+        let c = sleigh_cover(q, px);
+        col = mix(col, vec3<f32>(0.14, 0.08, 0.05), c.y);
+        col = mix(col, vec3<f32>(0.5, 0.04, 0.05), c.z);
+        col = mix(col, vec3<f32>(0.85, 0.85, 0.9), c.w);
+        cover = max(max(c.x, c.y), max(c.z, c.w));
+        // The lantern on the sleigh's prow, and the dust.
+        let lamp = q - vec2<f32>(1.02, 0.36);
+        glow += vec3<f32>(1.0, 0.72, 0.3) * (0.8 * exp(-dot(lamp, lamp) / 0.012));
+        glow += vec3<f32>(1.0, 0.84, 0.45) * (0.9 * sleigh_dust(q, in.part.y));
+    } else {
+        // A reindeer is the ground deer at a bound: its feet at the bottom of
+        // the quad, scaled to fit it.
+        let qd = vec2<f32>(q.x, q.y) * 0.65 + vec2<f32>(0.1, 0.6);
+        cover = cover_of(deer_sd(qd, in.part.y), px * 0.65);
+        if (in.part.x > 0.5) {
+            // The leader's nose: a red point with a glow around it.
+            let nose = qd - vec2<f32>(0.625, 0.855);
+            let core = cover_of(length(nose) - 0.04, px * 0.65);
+            col = mix(col, vec3<f32>(1.0, 0.1, 0.05), core);
+            cover = max(cover, core);
+            glow += vec3<f32>(1.0, 0.08, 0.04) * (0.9 * exp(-dot(nose, nose) / 0.012));
+        }
+    }
+    cover = cover * 0.94 * in.look.z;
+    if (srgb) {
+        col = pow(col, vec3<f32>(2.2));
+        glow = pow(glow, vec3<f32>(2.2));
+    }
+    // Premultiplied: the solid parts cover what is behind, the glow adds.
+    return vec4<f32>(col * cover + glow, cover);
 }
 
 // An owl: broad rounded wings, a round head toward where it is going and a
@@ -2261,6 +2421,9 @@ fn owl_pixel(in: GooseOut, srgb: bool) -> vec4<f32> {
 
 // A dark body and two arched wings that lift and fall.
 fn goose_pixel(in: GooseOut, srgb: bool) -> vec4<f32> {
+    if (u.flock_more.w > 0.5) {
+        return sleigh_pixel(in, srgb);
+    }
     if (u.flock_more.z > 0.5) {
         return owl_pixel(in, srgb);
     }

@@ -7,7 +7,7 @@ use crate::moon::{moon, Moon};
 use crate::milkyway::{milky_way, MilkyWay};
 use crate::planets::{planets, Planet, PLANETS};
 use crate::satellite::{satellite, Satellite};
-use crate::wildlife::{flock, loon, owl, visitor, Flock, Loon, Visitor};
+use crate::wildlife::{flock, loon, owl, sleigh, visitor, Flock, Loon, Visitor};
 use crate::snow::{loop_clock, snowfall};
 use crate::camera::{camera_offset, foreground_stretch, pan_offset, Stretch};
 use crate::config::{Config, PaletteChoice};
@@ -304,6 +304,9 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.window = today.window;
     p.lights = today.lights;
     p.village = today.village;
+    // (A flying sleigh keeps its place when the wildlife is let out: see
+    // add_wildlife.)
+    p.flock = sleigh(t, today.sleigh_per_hour, p.seed);
     p.meteor = meteor(t, today.meteors_per_minute, p.seed);
     p.bursts = fireworks(t, today.fireworks_per_minute, today.burst_radius, p.seed);
     p.snow = today.snow;
@@ -365,14 +368,17 @@ pub fn add_milky_way(p: &mut SceneParams, on: bool) {
 /// [`decorate`], only the Realistic look gets it; but it is no occasion, so it
 /// does not follow the occasions setting.
 pub fn add_wildlife(p: &mut SceneParams, on: bool, date: Option<Date>, t: f32) {
-    (p.flock, p.visitor, p.loon) = (None, None, None);
+    // Father Christmas's sleigh is an occasion (see `decorate`), not
+    // wildlife: it flies whether this is on or not, and nothing flies with it.
+    let sleigh = p.flock.filter(|f| f.sleigh);
+    (p.flock, p.visitor, p.loon) = (sleigh, None, None);
     if !(on && p.realism == Realism::Realistic) {
         return;
     }
     // Geese by the season (and only with a date); an owl at any time of year,
     // never in the same moment as geese.
     let geese = date.and_then(|date| flock(t, occasion(date).geese_per_hour, p.seed));
-    p.flock = geese.or_else(|| owl(t, OWLS_PER_HOUR, p.seed).map(Flock::from));
+    p.flock = sleigh.or(geese).or_else(|| owl(t, OWLS_PER_HOUR, p.seed).map(Flock::from));
     p.visitor = visitor(t, VISITORS_PER_HOUR, p.seed);
     // A loon needs a lake, and the ice off it (so a date to say so).
     if let (Horizon::Lake, Some(date)) = (p.horizon, date) {
@@ -578,6 +584,42 @@ mod tests {
         assert!(seen(true, None, real), "a walker needs no date");
         assert!(!seen(false, july, real), "switched off");
         assert!(!seen(true, july, Realism::Efficient), "Efficient draws none");
+    }
+
+    #[test]
+    fn the_sleigh_flies_on_christmas_eve_with_occasions_on_whether_or_not_wildlife_is() {
+        let seen = |date: Option<Date>, occasions, wildlife, realism| {
+            (0..2000).any(|i| {
+                let t = i as f32 * 43.0;
+                let mut p = scene_params(&Config { realism, occasions, ..cfg() }, 0.0, 4);
+                decorate(&mut p, occasions, date, t);
+                add_wildlife(&mut p, wildlife, date, t);
+                p.flock.is_some_and(|f| f.sleigh)
+            })
+        };
+        let (eve, real, auto) = (Some(Date { month: 12, day: 24 }), Realism::Realistic, Occasions::Auto);
+        assert!(seen(eve, auto, true, real));
+        assert!(seen(eve, auto, false, real), "the wildlife switch is not the sleigh's");
+        assert!(!seen(Some(Date { month: 12, day: 10 }), auto, true, real), "not before the 22nd");
+        assert!(!seen(Some(Date { month: 12, day: 26 }), auto, true, real), "gone by Boxing Day");
+        assert!(!seen(eve, Occasions::Off, true, real), "occasions off");
+        assert!(!seen(None, auto, true, real), "no date");
+        assert!(!seen(eve, auto, true, Realism::Efficient), "Efficient draws none");
+    }
+
+    #[test]
+    fn nothing_else_flies_with_the_sleigh() {
+        let eve = Some(Date { month: 12, day: 24 });
+        for i in 0..2000 {
+            let t = i as f32 * 7.0;
+            let mut p = scene_params(&Config { realism: Realism::Realistic, ..cfg() }, 0.0, 4);
+            decorate(&mut p, Occasions::Auto, eve, t);
+            let flying = p.flock.is_some();
+            add_wildlife(&mut p, true, eve, t);
+            if flying {
+                assert!(p.flock.is_some_and(|f| f.sleigh), "t {t}: the sleigh was pushed out");
+            }
+        }
     }
 
     #[test]

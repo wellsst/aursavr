@@ -77,7 +77,7 @@ struct Uniforms {
     /// The moon's place (x, y), radius and phase; radius 0 when there is none.
     moon_place: [f32; 4],
     /// The flock's height, heading, progress and wingspan, then (count, beat,
-    /// 0, 0); count 0 when there is none.
+    /// owl, sleigh); count 0 when there is none.
     flock_place: [f32; 4],
     flock_more: [f32; 4],
     /// The visitor's kind (0 none, 1 fox, 2 deer), x, heading and height,
@@ -201,7 +201,7 @@ impl Uniforms {
             milky_a: milky.map_or([0.0; 4], |m| [m.dir[0], m.dir[1], m.offset, m.strength]),
             milky_b: milky.map_or([0.0; 4], |m| [m.core, 0.0, 0.0, 0.0]),
             flock_more: flock.map_or([0.0; 4], |f| {
-                [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, f32::from(f.owl), 0.0]
+                [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, f32::from(f.owl), f32::from(f.sleigh)]
             }),
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [

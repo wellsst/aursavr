@@ -18,6 +18,9 @@ pub struct Occasion {
     /// The Christmas village's second cabin, 0 (not there) to 1: how brightly
     /// its windows shine.
     pub village: f32,
+    /// Father Christmas's sleigh crossing the sky per hour, on average, on
+    /// each screen (12 or more is one every five minutes, as often as it can).
+    pub sleigh_per_hour: f32,
     /// Shooting stars per minute, on average, on each screen.
     pub meteors_per_minute: f32,
     /// Firework bursts per minute, on average, on each screen.
@@ -42,6 +45,7 @@ impl Occasion {
         window: 0.0,
         lights: 0.0,
         village: 0.0,
+        sleigh_per_hour: 0.0,
         meteors_per_minute: 0.0,
         fireworks_per_minute: 0.0,
         burst_radius: 0.0,
@@ -177,6 +181,7 @@ pub fn occasion(date: Date) -> Occasion {
         window: window(date),
         lights: lights(date),
         village: village(date),
+        sleigh_per_hour: sleigh(date),
         meteors_per_minute: meteor_rate(date),
         fireworks_per_minute,
         burst_radius,
@@ -185,6 +190,18 @@ pub fn occasion(date: Date) -> Occasion {
         halloween: halloween(date),
         geese_per_hour: geese(date),
         loons_per_hour: loons(date),
+    }
+}
+
+/// The sleigh: a rumour on the 22nd, more on the 23rd, about every five
+/// minutes on Christmas Eve, and less often on Christmas Day.
+fn sleigh(date: Date) -> f32 {
+    match (date.month, date.day) {
+        (12, 22) => 1.0,
+        (12, 23) => 3.0,
+        (12, 24) => 12.0,
+        (12, 25) => 4.0,
+        _ => 0.0,
     }
 }
 
@@ -407,6 +424,15 @@ mod tests {
         assert!(on(1, 17).lights > 0.0 && on(1, 15).lights > on(1, 16).lights);
         assert_eq!(on(1, 18).lights, 0.0);
         assert_eq!(on(6, 24).lights, 0.0);
+    }
+
+    #[test]
+    fn the_sleigh_builds_to_christmas_eve_and_is_gone_by_boxing_day() {
+        let rate = |m, d| on(m, d).sleigh_per_hour;
+        assert_eq!((rate(12, 21), rate(12, 26), rate(1, 1), rate(7, 4)), (0.0, 0.0, 0.0, 0.0));
+        assert!(rate(12, 22) > 0.0 && rate(12, 22) < rate(12, 23) && rate(12, 23) < rate(12, 24));
+        assert!(rate(12, 25) > 0.0 && rate(12, 25) < rate(12, 24), "less often on the day");
+        assert!(rate(12, 24) >= 12.0, "about every five minutes on the Eve");
     }
 
     #[test]

@@ -1759,7 +1759,7 @@ fn the_land_hides_the_moon_and_efficient_draws_none() {
 // ---- geese -------------------------------------------------------------
 
 fn a_flock(progress: f32, dir: f32) -> aursavr::wildlife::Flock {
-    aursavr::wildlife::Flock { y: 0.7, dir, progress, size: 0.013, count: 7, beat: 0.2, owl: false }
+    aursavr::wildlife::Flock { y: 0.7, dir, progress, size: 0.013, count: 7, beat: 0.2, owl: false, sleigh: false }
 }
 
 /// The mean x of the pixels that differ between two pictures, or `None`.
@@ -1826,10 +1826,96 @@ fn a_flock_heads_the_way_it_goes_and_efficient_draws_none() {
     assert!(still == with, "the Efficient look drew geese");
 }
 
+// ---- Father Christmas's sleigh -----------------------------------------
+
+fn a_sleigh(progress: f32, dir: f32) -> aursavr::wildlife::Flock {
+    aursavr::wildlife::Flock {
+        y: 0.7,
+        dir,
+        progress,
+        size: 0.024,
+        count: aursavr::wildlife::SLEIGH_TEAM,
+        beat: 0.3,
+        owl: false,
+        sleigh: true,
+    }
+}
+
+/// Pixels that changed and are strongly red: a glowing nose, a red coat.
+fn red_changes(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(p, q)| p != q && q[0] > 150 && i32::from(q[0]) > i32::from(q[1]) + 80 && i32::from(q[0]) > i32::from(q[2]) + 80)
+        .count()
+}
+
+#[test]
+fn the_sleigh_shows_in_the_sky_with_a_red_nose_in_both_formats_and_leaves_the_land() {
+    let Some(gpu) = gpu() else { return };
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, format);
+        let size = (1280u32, 720u32);
+        let base = realistic(Horizon::Forest);
+        let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
+        let without = shot(&base);
+        let with = shot(&SceneParams { flock: Some(a_sleigh(0.5, 1.0)), ..base });
+        let changed = changed_pixels(&without, &with);
+        assert!(changed > 800, "{format:?}: the sleigh hardly shows ({changed} pixels)");
+        let red = red_changes(&without, &with);
+        assert!(red >= 4, "{format:?}: no red nose or coat ({red} pixels)");
+        assert!(land_rows(&without, size) == land_rows(&with, size), "the sleigh reaches the land");
+    }
+}
+
+#[test]
+fn the_sleigh_is_off_the_screen_at_either_end_of_its_crossing() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (640u32, 360u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    for (progress, dir) in [(0.0, 1.0), (1.0, 1.0), (0.0, -1.0), (1.0, -1.0)] {
+        let with = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_sleigh(progress, dir)), ..base }, size);
+        assert!(without == with, "progress {progress}, heading {dir}: the sleigh is on the screen");
+    }
+}
+
+#[test]
+fn the_sleigh_heads_the_way_it_goes_and_efficient_draws_none() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let base = realistic(Horizon::Forest);
+    let without = scene(&gpu, &mut renderer, &base, size);
+    for dir in [1.0f32, -1.0] {
+        let early = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_sleigh(0.4, dir)), ..base }, size);
+        let late = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_sleigh(0.6, dir)), ..base }, size);
+        let (a, b) = (changed_centre(&without, &early, size.0).unwrap(), changed_centre(&without, &late, size.0).unwrap());
+        assert!((b - a) * dir > 100.0, "heading {dir}: centre went from {a} to {b}");
+        // The reindeer are in front: the red nose is ahead of the middle.
+        let nose = |px: &[u8]| -> f32 {
+            let reds: Vec<u32> = without
+                .chunks_exact(4)
+                .zip(px.chunks_exact(4))
+                .enumerate()
+                .filter(|(_, (p, q))| p != q && q[0] > 150 && i32::from(q[0]) > i32::from(q[1]) + 80)
+                .map(|(i, _)| i as u32 % size.0)
+                .collect();
+            reds.iter().sum::<u32>() as f32 / reds.len().max(1) as f32
+        };
+        let middle = changed_centre(&without, &late, size.0).unwrap();
+        assert!((nose(&late) - middle) * dir > 0.0, "heading {dir}: the red is behind the middle");
+    }
+    let efficient = SceneParams { realism: aursavr::scene::Realism::Efficient, ..realistic(Horizon::Pines) };
+    let still = scene(&gpu, &mut renderer, &efficient, size);
+    let with = scene(&gpu, &mut renderer, &SceneParams { flock: Some(a_sleigh(0.5, 1.0)), ..efficient }, size);
+    assert!(still == with, "the Efficient look drew a sleigh");
+}
+
 // ---- an owl, a fox and a deer ------------------------------------------
 
 fn an_owl(progress: f32) -> aursavr::wildlife::Flock {
-    aursavr::wildlife::Flock { y: 0.5, dir: 1.0, progress, size: 0.047, count: 1, beat: 0.3, owl: true }
+    aursavr::wildlife::Flock { y: 0.5, dir: 1.0, progress, size: 0.047, count: 1, beat: 0.3, owl: true, sleigh: false }
 }
 
 #[test]

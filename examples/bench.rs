@@ -155,7 +155,7 @@ fn main() {
             // AURSAVR_SCENE=geese|owl|deer|fox holds that animal in the picture.
             if let Some(what) = forced.as_deref() {
                 use aursavr::wildlife::{Beast, Flock, Visitor};
-                let flock = |count, size, owl| Flock { y: 0.7, dir: 1.0, progress: 0.5, size, count, beat: (t * 0.37).fract(), owl };
+                let flock = |count, size, owl| Flock { y: 0.7, dir: 1.0, progress: 0.5, size, count, beat: (t * 0.37).fract(), owl, sleigh: false };
                 let walker = |beast, size| Visitor { beast, x: -0.15, dir: 1.0, size, gait: (t * 0.9).fract() };
                 match what {
                     "geese" => params.flock = Some(flock(7, 0.013, false)),
