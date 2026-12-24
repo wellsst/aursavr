@@ -989,6 +989,86 @@ fn a_fade_with_the_cabin_has_no_step() {
     }
 }
 
+/// The pixels, as indices, inside a box (columns `x0..x1`, rows from the
+/// top `y0..y1`) that differ between two pictures.
+fn changed_in_box(a: &[u8], b: &[u8], width: u32, (x0, x1, y0, y1): (u32, u32, u32, u32)) -> Vec<usize> {
+    let mut found = Vec::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * width + x) as usize * 4;
+            if a[i..i + 3].iter().zip(&b[i..i + 3]).any(|(p, q)| p.abs_diff(*q) > 2) {
+                found.push(i / 4);
+            }
+        }
+    }
+    found
+}
+
+/// Where the first cabin's smoke goes: a box above its yard's trees, from
+/// the window's pixels (the chimney stands to the window's right).
+fn smoke_box(lit: &[u8], size: (u32, u32)) -> (u32, u32, u32, u32) {
+    let window = warm(lit, size);
+    assert!(!window.is_empty(), "no window to find the cabin by");
+    let n = window.len() as f64;
+    let wx = window.iter().map(|&(x, _)| f64::from(x)).sum::<f64>() / n;
+    let wy = window.iter().map(|&(_, y)| f64::from(y)).sum::<f64>() / n;
+    let h = f64::from(size.1);
+    let foot = wy + 0.012 * h;
+    // Above the tallest tree (0.085 up) and below where the smoke fades out
+    // (0.24 up from the bottom), drifting either way.
+    let top = (foot - 0.17 * h).max(0.76 * h);
+    let bottom = foot - 0.09 * h;
+    assert!(bottom - top > 0.015 * h, "no room for smoke ({top}..{bottom})");
+    ((wx - 0.08 * h).max(0.0) as u32, (wx + 0.1 * h).min(f64::from(size.0)) as u32, top as u32, bottom as u32)
+}
+
+#[test]
+fn the_chimney_smokes_on_every_horizon_and_the_smoke_drifts() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    for hz in Horizon::ALL {
+        let mut at = |window, time| {
+            let p = SceneParams { window, time, ..realistic(hz) };
+            scene(&gpu, &mut renderer, &p, size)
+        };
+        let (bare, lit) = (at(0.0, 12.5), at(1.0, 12.5));
+        let area = smoke_box(&lit, size);
+        let smoke = changed_in_box(&bare, &lit, size.0, area);
+        assert!(smoke.len() >= 40, "{hz:?}: no smoke above the trees ({} pixels in {area:?})", smoke.len());
+        // Later it is a different plume.
+        let (bare_later, lit_later) = (at(0.0, 19.0), at(1.0, 19.0));
+        let later = changed_in_box(&bare_later, &lit_later, size.0, area);
+        let moved = smoke.iter().filter(|i| !later.contains(i)).count() + later.iter().filter(|i| !smoke.contains(i)).count();
+        assert!(moved >= 20, "{hz:?}: the smoke stood still ({moved} pixels differ)");
+    }
+}
+
+/// Pixels that are pale and bright all over: a snowman's body, not snow in
+/// the dark or a warm window.
+fn pale(px: &[u8]) -> usize {
+    px.chunks_exact(4).filter(|c| c[0] > 135 && c[1] > 145 && c[2] > 165).count()
+}
+
+#[test]
+fn the_village_has_a_snowman_when_there_is_snow_and_not_before() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer =
+        Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    for hz in [Horizon::Pines, Horizon::Forest, Horizon::Lake, Horizon::Flat] {
+        let mut shot = |village, snow| {
+            let p = SceneParams { window: 1.0, village, snow, ..realistic(hz) };
+            scene(&gpu, &mut renderer, &p, size)
+        };
+        let (without, with) = (pale(&shot(0.0, 0.9)), pale(&shot(1.0, 0.9)));
+        assert!(with >= without + 20, "{hz:?}: no snowman in the snow ({without} pale pixels, {with} with the village)");
+        let (bare_without, bare_with) = (pale(&shot(0.0, 0.0)), pale(&shot(1.0, 0.0)));
+        assert!(bare_with < bare_without + 10, "{hz:?}: a snowman with no snow ({bare_without} and {bare_with})");
+    }
+}
+
 /// The village's second cabin, lit, beside the first, on every horizon.
 #[test]
 fn the_village_adds_a_lit_lodge_beside_the_cabin() {

@@ -562,7 +562,11 @@ const WINDOW_HW: f32 = 0.0065;
 
 // A warm window at `at`, shining at strength `power`, and its glow, over the
 // encoded colour `c` at `q`.
-fn window_over(c_in: vec3<f32>, q: vec2<f32>, at: vec2<f32>, power: f32, px: f32) -> vec3<f32> {
+fn window_over(c_in: vec3<f32>, q: vec2<f32>, at: vec2<f32>, power_in: f32, px: f32) -> vec3<f32> {
+    // Firelight: the window shimmers a few percent, each in its own time.
+    let flick = 1.0 + 0.045 * sin(u.time * 7.3 + at.x * 611.0) + 0.035 * sin(u.time * 12.1 + at.x * 233.0 + 1.7)
+        + 0.02 * sin(u.time * 3.1 + at.y * 97.0);
+    let power = power_in * flick;
     let away = q - at;
     var c = c_in + vec3<f32>(0.2, 0.11, 0.03) * (power * exp(-dot(away, away) / (0.016 * 0.016)));
     let edge = max(abs(away.x), abs(away.y)) - WINDOW_HW;
@@ -647,11 +651,14 @@ fn decorate(c_in: vec3<f32>, p: vec2<f32>, cabin: vec2<f32>, dark: vec3<f32>, px
         c = mix(c, dark, inside);
     }
     var seen = select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), srgb);
+    seen = window_spill(seen, q, WINDOW_AT, u.window);
     seen = window_over(seen, q, WINDOW_AT, u.window, px);
     if (u.lights > 0.0) {
         seen = roof_bulbs(seen, q, px);
         seen = tree_bulbs(seen, q, TREE_A, 5.0, 1, px);
         seen = tree_bulbs(seen, q, TREE_B, 3.0, 2, px);
+        seen = tree_star(seen, q, TREE_A.xy, 1.0, 0.0, px);
+        seen = tree_star(seen, q, TREE_B.xy, 0.7, 2.0, px);
     }
     return to_target(seen, srgb);
 }
@@ -665,7 +672,7 @@ fn lodge_bulbs(c: vec3<f32>, q: vec2<f32>, px: f32) -> vec3<f32> {
 
 // The lodge's paint over one stretch's colour `c_in`, as `decorate` does the
 // cabin's: `lodge` is where that stretch's lodge stands (x, foot).
-fn decorate_lodge(c_in: vec3<f32>, p: vec2<f32>, lodge: vec2<f32>, dark: vec3<f32>, px: f32, srgb: bool) -> vec3<f32> {
+fn decorate_lodge(c_in: vec3<f32>, p: vec2<f32>, lodge: vec2<f32>, sm_dy: f32, dark: vec3<f32>, px: f32, srgb: bool) -> vec3<f32> {
     let q = p - lodge;
     if (abs(q.x) >= YARD_HW || q.y < -0.02 || q.y > 0.1) {
         return c_in;
@@ -678,14 +685,132 @@ fn decorate_lodge(c_in: vec3<f32>, p: vec2<f32>, lodge: vec2<f32>, dark: vec3<f3
         c = mix(c, dark, inside);
     }
     var seen = select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), srgb);
+    seen = window_spill(seen, q, LODGE_WINDOW_A, u.village);
+    seen = window_spill(seen, q, LODGE_WINDOW_B, u.village);
     seen = window_over(seen, q, LODGE_WINDOW_A, u.village, px);
     seen = window_over(seen, q, LODGE_WINDOW_B, u.village, px);
+    if (u.snow > 0.2) {
+        seen = snowman(seen, q - vec2<f32>(0.0, sm_dy), u.village, px);
+    }
     if (u.lights > 0.0) {
         seen = lodge_bulbs(seen, q, px);
         seen = tree_bulbs(seen, q, LODGE_TREE_A, 4.0, 3, px);
         seen = tree_bulbs(seen, q, LODGE_TREE_B, 3.0, 4, px);
+        seen = tree_star(seen, q, LODGE_TREE_A.xy, 0.9, 4.0, px);
+        seen = tree_star(seen, q, LODGE_TREE_B.xy, 0.6, 6.0, px);
     }
     return to_target(seen, srgb);
+}
+
+// ---- the cosy touches -----------------------------------------------------
+//
+// Warm light spilling from a window onto the snow, a star on top of each
+// Christmas tree, a snowman by the lodge, and smoke curling from the chimneys.
+
+// A pool of the window's warm light on the ground just below `at`, over the
+// encoded colour `c`; `q.y` is up from the cabin's foot.
+fn window_spill(c: vec3<f32>, q: vec2<f32>, at: vec2<f32>, power: f32) -> vec3<f32> {
+    let d = (q - vec2<f32>(at.x, -0.003)) / vec2<f32>(0.034, 0.011);
+    let on_ground = 1.0 - smoothstep(-0.003, 0.002, q.y);
+    let pool = exp(-dot(d, d)) * on_ground;
+    return c + vec3<f32>(0.13, 0.075, 0.025) * (power * pool * (0.55 + 0.45 * min(u.snow * 1.5, 1.0)));
+}
+
+// A four-pointed golden star on the tree whose tip is at `top`, `size` times
+// the usual, twinkling in its own time (`salt`), once the lights come on.
+fn tree_star(c: vec3<f32>, q: vec2<f32>, top: vec2<f32>, size: f32, salt: f32, px: f32) -> vec3<f32> {
+    let d = q - top - vec2<f32>(0.0, 0.0015 * size);
+    let reach = 0.014 * size;
+    if (abs(d.x) > reach || abs(d.y) > reach) {
+        return c;
+    }
+    let shine = min(u.lights * 3.0, 1.0) * (0.78 + 0.22 * sin(u.time * 1.9 + salt * 3.1));
+    let r = length(d);
+    let glow = exp(-r * r / (0.0035 * size * 0.0035 * size));
+    let cross = exp(-abs(d.x) / (0.0008 * size)) * exp(-abs(d.y) / (0.007 * size))
+        + exp(-abs(d.y) / (0.0008 * size)) * exp(-abs(d.x) / (0.007 * size));
+    let core = 1.0 - smoothstep(0.0012 * size - px, 0.0012 * size + px, r);
+    let gold = vec3<f32>(1.0, 0.86, 0.42);
+    return mix(c + gold * (shine * (0.45 * glow + 0.55 * cross)), vec3<f32>(1.0, 0.95, 0.75) * shine, core);
+}
+
+// A snowman standing by the lodge's right-hand wall, in the yard's units: pale
+// against the dark, with a scarf, a carrot, a hat, and the windows' warm light
+// on the side that faces them.
+const SNOWMAN_X: f32 = 0.046;   // from the lodge's middle
+
+fn snowman(c: vec3<f32>, q: vec2<f32>, power: f32, px: f32) -> vec3<f32> {
+    let p = q - vec2<f32>(SNOWMAN_X, 0.0);
+    if (abs(p.x) > 0.011 || p.y < -0.002 || p.y > 0.04) {
+        return c;
+    }
+    let body = min(length(p - vec2<f32>(0.0, 0.0065)) - 0.0075, length(p - vec2<f32>(0.0, 0.0182)) - 0.0056);
+    let head = length(p - vec2<f32>(0.0, 0.0262)) - 0.0043;
+    let d = min(body, head);
+    var col = vec3<f32>(0.74, 0.8, 0.9) * (0.82 + 0.18 * smoothstep(0.0, 0.03, p.y));
+    // The windows are to the left.
+    col = mix(col, vec3<f32>(1.0, 0.8, 0.52), power * 0.45 * (1.0 - smoothstep(-0.007, 0.004, p.x)));
+    let carrot = sd_capsule(p, vec2<f32>(0.002, 0.0258), vec2<f32>(0.0072, 0.0252), 0.0009);
+    let scarf = sd_capsule(p, vec2<f32>(-0.0042, 0.0222), vec2<f32>(0.0042, 0.0222), 0.0013);
+    let brim = sd_capsule(p, vec2<f32>(-0.0052, 0.0300), vec2<f32>(0.0052, 0.0300), 0.0007);
+    let crown = sd_capsule(p, vec2<f32>(0.0, 0.0318), vec2<f32>(0.0, 0.0334), 0.0034);
+    let cover = 1.0 - smoothstep(-px, px, d);
+    var out = mix(c, col, cover);
+    out = mix(out, vec3<f32>(0.95, 0.5, 0.14), 1.0 - smoothstep(-px, px, carrot));
+    out = mix(out, vec3<f32>(0.78, 0.1, 0.12), (1.0 - smoothstep(-px, px, scarf)) * 0.95);
+    out = mix(out, vec3<f32>(0.04, 0.045, 0.06), 1.0 - smoothstep(-px, px, min(brim, crown)));
+    return out;
+}
+
+// One chimney's smoke over the cabin's own units: puffs leave the chimney
+// top at `base`, rise slowly, swell, thin out and drift with the wind, each a
+// sixth of a life behind the last. 0 (clear) to about 0.5.
+fn chimney_smoke(q: vec2<f32>, base: vec2<f32>, salt: f32) -> f32 {
+    let d0 = q - base;
+    if (d0.y < -0.006 || d0.y > 0.17 || abs(d0.x) > 0.11) {
+        return 0.0;
+    }
+    let wind = select(-1.0, 1.0, (u.seed & 1u) == 0u) * (0.7 + 0.3 * sin(u.time * 0.05 + salt));
+    var a = 0.0;
+    for (var k = 0; k < 11; k++) {
+        let age = fract(u.time * 0.055 + f32(k) / 11.0 + salt * 0.37);
+        let sway = 0.005 * sin(6.2831853 * (1.6 * age + f32(k) * 0.29 + salt));
+        let centre = vec2<f32>(wind * 0.055 * age * age + wind * 0.01 * age + sway, 0.135 * age);
+        let r = 0.006 + 0.016 * age;
+        let away = d0 - centre;
+        let life = smoothstep(0.0, 0.07, age) * (1.0 - age) * (1.0 - age);
+        a += 0.3 * life * exp(-dot(away, away) / (r * r));
+    }
+    return min(a, 0.6);
+}
+
+// The smoke of the stretch whose cabin stands at `cabin` and lodge at `lodge`
+// (each x, foot), at screen position `p`.
+fn smoke_cover(p: vec2<f32>, cabin: vec2<f32>, lodge: vec2<f32>) -> f32 {
+    var a = 0.0;
+    let q = p - cabin;
+    if (abs(q.x) < 0.13 && q.y > 0.04 && q.y < 0.23) {
+        a = chimney_smoke(q, vec2<f32>(0.0155, 0.049), 0.0) * min(u.window, 1.0);
+    }
+    if (u.village > 0.0) {
+        let l = p - lodge;
+        if (abs(l.x) < 0.13 && l.y > 0.05 && l.y < 0.24) {
+            a = max(a, chimney_smoke(l, vec2<f32>(-0.021, 0.060), 2.3) * (0.4 + 0.6 * min(u.village, 1.0)));
+        }
+    }
+    return a;
+}
+
+// The smoke over the finished land colour `c` (the target's encoding) at `p`,
+// cross-fading with the near land's stretches, and gone before it reaches the
+// top of the land's band.
+fn smoke_over(c: vec3<f32>, p: vec2<f32>, in: LandOut, srgb: bool) -> vec3<f32> {
+    var a = smoke_cover(p, in.cabin.xy, in.lodge.xy);
+    if (u.near_fade > 0.0) {
+        a = mix(a, smoke_cover(p, in.cabin.zw, in.lodge.zw), u.near_fade);
+    }
+    a = a * (1.0 - smoothstep(horizon_top() - 0.07, horizon_top() - 0.02, p.y));
+    return mix(c, to_target(vec3<f32>(0.74, 0.77, 0.84), srgb), a);
 }
 
 // How strongly the aurora lights the land: 0 unless the Realistic look asks
@@ -1598,6 +1723,9 @@ struct LandOut {
     @location(8) cabin: vec4<f32>,
     // The same for the village's lodge (zeroes when there is none).
     @location(11) lodge: vec4<f32>,
+    // How far the ground at the snowman's place stands above the lodge's foot,
+    // for the from and the to stretch.
+    @location(12) snowman_dy: vec2<f32>,
     // The near ground's snow as the target stores it, and its dither step
     // (zeroes when none lies).
     @location(9) snow: vec3<f32>,
@@ -1653,10 +1781,14 @@ fn land_vertex(i: u32, srgb: bool) -> LandOut {
         out.cabin = vec4<f32>(from_x, near_ground(from_x + u.near_from), to_x, near_ground(to_x + u.near_to));
     }
     out.lodge = vec4<f32>(0.0);
+    out.snowman_dy = vec2<f32>(0.0);
     if (u.window > 0.0 && u.village > 0.0) {
         let from_x = lodge_x(cabin_x(u.near_from));
         let to_x = lodge_x(cabin_x(u.near_to));
         out.lodge = vec4<f32>(from_x, near_ground(from_x + u.near_from), to_x, near_ground(to_x + u.near_to));
+        out.snowman_dy = vec2<f32>(
+            near_ground(from_x + SNOWMAN_X + u.near_from) - out.lodge.y,
+            near_ground(to_x + SNOWMAN_X + u.near_to) - out.lodge.w);
     }
     return out;
 }
@@ -1795,14 +1927,19 @@ fn land_pixel(in: LandOut, srgb: bool) -> vec4<f32> {
     // land_edge) the picture is just the sky.
     if (p.y >= max(max(tops.x, tops.y), max(tops.z, tops_to.z)) + 4.0 * px) {
         let sky = textureSampleLevel(src_tex, src_samp, in.uv, 0.0).rgb;
-        return vec4<f32>(select(sky, pow(sky, vec3<f32>(2.2)), srgb), 1.0);
+        var above = select(sky, pow(sky, vec3<f32>(2.2)), srgb);
+        // (The chimneys' smoke rises above the land's tops.)
+        if (u.window > 0.0) {
+            above = smoke_over(above, p.xy, in, srgb);
+        }
+        return vec4<f32>(above, 1.0);
     }
     let dither = (hash2(vec2<i32>(in.pos.xy), 9001u) - 0.5) / 255.0;
     var c = land_color(in, p.xy, x, last, tops, px, dither, false, srgb);
     if (u.window > 0.0) {
         c = decorate(c, p.xy, in.cabin.xy, in.tone1, px, srgb);
         if (u.village > 0.0) {
-            c = decorate_lodge(c, p.xy, in.lodge.xy, in.tone1, px, srgb);
+            c = decorate_lodge(c, p.xy, in.lodge.xy, in.snowman_dy.x, in.tone1, px, srgb);
         }
     }
     // While the near land fades, the picture is a mix of the two stretches'
@@ -1813,10 +1950,13 @@ fn land_pixel(in: LandOut, srgb: bool) -> vec4<f32> {
         if (u.window > 0.0) {
             next = decorate(next, p.xy, in.cabin.zw, in.tone1, px, srgb);
             if (u.village > 0.0) {
-                next = decorate_lodge(next, p.xy, in.lodge.zw, in.tone1, px, srgb);
+                next = decorate_lodge(next, p.xy, in.lodge.zw, in.snowman_dy.y, in.tone1, px, srgb);
             }
         }
         c = mix(c, next, u.near_fade);
+    }
+    if (u.window > 0.0) {
+        c = smoke_over(c, p.xy, in, srgb);
     }
     return vec4<f32>(c, 1.0);
 }
