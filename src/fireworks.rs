@@ -3,6 +3,7 @@
 //! stars, so there is no state.
 
 use crate::camera::stretch_unit;
+use crate::festivals::FireworkPalette;
 
 /// How many bursts can show at once on a screen.
 pub const LANES: usize = 3;
@@ -10,16 +11,6 @@ pub const LANES: usize = 3;
 /// Time is cut into slots of this many seconds, each lane with at most one
 /// burst in each.
 const SLOT: f64 = 5.0;
-
-/// Gold, red, green, blue, violet and white, linear.
-const COLORS: [[f32; 3]; 6] = [
-    [1.0, 0.62, 0.18],
-    [1.0, 0.18, 0.12],
-    [0.22, 1.0, 0.38],
-    [0.28, 0.48, 1.0],
-    [0.68, 0.3, 1.0],
-    [0.85, 0.9, 1.0],
-];
 
 /// One burst as it is at this moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,14 +31,19 @@ pub struct Burst {
 /// The bursts showing at wall-clock time `t` seconds, with `per_minute` of
 /// them on average, each about `radius` across.
 pub fn fireworks(t: f32, per_minute: f32, radius: f32, seed: u32) -> [Option<Burst>; LANES] {
+    fireworks_in(t, per_minute, radius, seed, FireworkPalette::Mixed)
+}
+
+/// The same, with the bursts' colours taken from `palette`.
+pub fn fireworks_in(t: f32, per_minute: f32, radius: f32, seed: u32, palette: FireworkPalette) -> [Option<Burst>; LANES] {
     if !(per_minute > 0.0 && radius > 0.0 && t.is_finite()) {
         return [None; LANES];
     }
     let t = f64::from(t).max(0.0);
-    std::array::from_fn(|lane| burst(t, per_minute, radius, seed, lane as u32))
+    std::array::from_fn(|lane| burst(t, per_minute, radius, seed, lane as u32, palette))
 }
 
-fn burst(t: f64, per_minute: f32, radius: f32, seed: u32, lane: u32) -> Option<Burst> {
+fn burst(t: f64, per_minute: f32, radius: f32, seed: u32, lane: u32, palette: FireworkPalette) -> Option<Burst> {
     // Each lane's slots start at its own time, so the lanes do not march
     // in step.
     let t = t + f64::from(lane) * SLOT / LANES as f64;
@@ -69,7 +65,10 @@ fn burst(t: f64, per_minute: f32, radius: f32, seed: u32, lane: u32) -> Option<B
         center: [(0.9 * unit(4) - 0.45) as f32, (low + (high - low) * unit(5)) as f32],
         radius: radius * (0.8 + 0.35 * unit(6)) as f32,
         age: ((age / life) as f32).min(0.999_999),
-        color: COLORS[((unit(7) * COLORS.len() as f64) as usize).min(COLORS.len() - 1)],
+        color: {
+            let colours = palette.colours();
+            colours[((unit(7) * colours.len() as f64) as usize).min(colours.len() - 1)]
+        },
         seed: unit(8) as f32,
     })
 }

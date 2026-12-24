@@ -1,7 +1,7 @@
 //! What the renderer draws: the parameters of one frame of the scene.
 
 use crate::calendar::{occasion, Date};
-use crate::fireworks::{fireworks, Burst, LANES};
+use crate::fireworks::{fireworks_in, Burst, LANES};
 use crate::meteor::{meteor, Meteor};
 use crate::moon::{moon, Moon};
 use crate::milkyway::{milky_way, MilkyWay};
@@ -170,6 +170,9 @@ pub struct SceneParams {
     /// The Star of Bethlehem in the sky, 0 (not there) to 1: how brightly it
     /// shines.
     pub bethlehem: f32,
+    /// The day's festival: the lights' colours, the window's picture, what
+    /// drifts by (see `festivals`).
+    pub festival: crate::festivals::Look,
     /// The shooting star in flight, if any.
     pub meteor: Option<Meteor>,
     /// The firework bursts showing now.
@@ -281,6 +284,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         lights: 0.0,
         village: 0.0,
         bethlehem: 0.0,
+        festival: crate::festivals::Look::NONE,
         meteor: None,
         bursts: [None; LANES],
         snow: 0.0,
@@ -309,11 +313,12 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.lights = today.lights;
     p.village = today.village;
     p.bethlehem = today.bethlehem;
+    p.festival = today.festival;
     // (A flying sleigh keeps its place when the wildlife is let out: see
     // add_wildlife.)
     p.flock = sleigh(t, today.sleigh_per_hour, p.seed);
     p.meteor = meteor(t, today.meteors_per_minute, p.seed);
-    p.bursts = fireworks(t, today.fireworks_per_minute, today.burst_radius, p.seed);
+    p.bursts = fireworks_in(t, today.fireworks_per_minute, today.burst_radius, p.seed, today.firework_palette);
     p.snow = today.snow;
     p.fireflies = today.fireflies;
     p.halloween = today.halloween;
@@ -662,6 +667,32 @@ mod tests {
         let efficient = dressed(Realism::Efficient, Occasions::Auto, christmas);
         assert_eq!((efficient.window, efficient.lights, efficient.meteor), (0.0, 0.0, None));
         assert_eq!(efficient.village, 0.0);
+    }
+
+    #[test]
+    fn decorate_dresses_the_cabin_for_a_festival_and_colours_its_fireworks() {
+        use crate::festivals::{FireworkPalette, Motif, Palette};
+        let dressed = |date: Date, t: f32| {
+            let mut p = scene_params(&cfg(), 0.0, 1);
+            p.realism = Realism::Realistic;
+            decorate(&mut p, Occasions::Auto, Some(date), t);
+            p
+        };
+        let valentine = dressed(Date::md(2, 14), 0.0);
+        assert_eq!((valentine.festival.motif, valentine.festival.palette), (Motif::Heart, Palette::Pink));
+        assert!(valentine.window > 0.5 && valentine.lights > 0.5);
+        // Fourth of July bursts are red, white or blue and nothing else.
+        let allowed = FireworkPalette::Tricolour.colours();
+        let mut seen = 0;
+        for i in 0..600 {
+            for b in dressed(Date::md(7, 4), i as f32 * 0.5).bursts.into_iter().flatten() {
+                assert!(allowed.contains(&b.color), "{:?}", b.color);
+                seen += 1;
+            }
+        }
+        assert!(seen > 50, "only {seen} bursts on the Fourth");
+        // A day with no festival is undressed.
+        assert_eq!(dressed(Date::md(9, 10), 0.0).festival, crate::festivals::Look::NONE);
     }
 
     #[test]

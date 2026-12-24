@@ -35,6 +35,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         lights: 0.0,
         village: 0.0,
         bethlehem: 0.0,
+        festival: aursavr::festivals::Look::NONE,
         meteor: None,
         bursts: [None; 3],
         snow: 0.0,
@@ -1044,6 +1045,125 @@ fn the_chimney_smokes_on_every_horizon_and_the_smoke_drifts() {
         let moved = smoke.iter().filter(|i| !later.contains(i)).count() + later.iter().filter(|i| !smoke.contains(i)).count();
         assert!(moved >= 20, "{hz:?}: the smoke stood still ({moved} pixels differ)");
     }
+}
+
+// ---- festivals: the lights' colours and the window's picture -------------
+
+use aursavr::festivals::{Look, Motif, Palette};
+
+const PALETTES: [Palette; 11] = [
+    Palette::Pink,
+    Palette::Green,
+    Palette::Tricolour,
+    Palette::RedWhite,
+    Palette::Pastel,
+    Palette::Orange,
+    Palette::Gold,
+    Palette::Red,
+    Palette::Blue,
+    Palette::Rainbow,
+    Palette::Purple,
+];
+
+const MOTIFS: [Motif; 15] = [
+    Motif::Heart,
+    Motif::Shamrock,
+    Motif::Egg,
+    Motif::Menorah,
+    Motif::Kinara,
+    Motif::Candles,
+    Motif::Crescent,
+    Motif::Poppy,
+    Motif::Pi,
+    Motif::Lantern,
+    Motif::Diya,
+    Motif::Flower,
+    Motif::Maple,
+    Motif::Globe,
+    Motif::Star,
+];
+
+fn festive(hz: Horizon, palette: Palette, motif: Motif, count: u8) -> SceneParams {
+    SceneParams {
+        window: 1.0,
+        lights: 1.0,
+        festival: Look { palette, motif, count, ..Look::NONE },
+        ..realistic(hz)
+    }
+}
+
+/// Saturated red pixels: a red bulb, not the sky or a window.
+fn reds(px: &[u8]) -> usize {
+    px.chunks_exact(4).filter(|c| c[0] > 200 && c[1] < 110 && c[2] < 110).count()
+}
+
+#[test]
+fn every_palette_recolours_the_lights_and_classic_keeps_its_reds() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1920u32, 1080u32);
+    let mut shot = |p: SceneParams| scene(&gpu, &mut renderer, &p, size);
+    let classic = shot(festive(Horizon::Pines, Palette::Classic, Motif::None, 0));
+    assert!(reds(&classic) >= 6, "classic has {} red pixels", reds(&classic));
+    for palette in PALETTES {
+        let lit = shot(festive(Horizon::Pines, palette, Motif::None, 0));
+        let changed = changed_pixels(&classic, &lit);
+        assert!(changed >= 40, "{palette:?}: only {changed} pixels differ from the classic lights");
+    }
+    // Green and blue palettes have no red bulb at all.
+    for palette in [Palette::Green, Palette::Blue] {
+        let lit = shot(festive(Horizon::Pines, palette, Motif::None, 0));
+        assert!(reds(&lit) * 4 < reds(&classic), "{palette:?}: {} red pixels", reds(&lit));
+    }
+}
+
+/// A box around the cabin's window, found from the plain picture's warm pixels.
+fn window_box(plain: &[u8], size: (u32, u32)) -> (u32, u32, u32, u32) {
+    let w = warm(plain, size);
+    assert!(!w.is_empty(), "no window");
+    let n = w.len() as f64;
+    let wx = w.iter().map(|&(x, _)| f64::from(x)).sum::<f64>() / n;
+    let wy = w.iter().map(|&(_, y)| f64::from(y)).sum::<f64>() / n;
+    let hw = 0.0075 * f64::from(size.1);
+    ((wx - hw) as u32, (wx + hw) as u32, (wy - hw) as u32, (wy + hw) as u32)
+}
+
+#[test]
+fn every_motif_draws_in_the_window() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1920u32, 1080u32);
+    let mut shot = |p: SceneParams| scene(&gpu, &mut renderer, &p, size);
+    let plain = shot(festive(Horizon::Pines, Palette::Classic, Motif::None, 0));
+    let area = window_box(&plain, size);
+    for motif in MOTIFS {
+        let pic = shot(festive(Horizon::Pines, Palette::Classic, motif, 4));
+        let changed = changed_in_box(&plain, &pic, size.0, area).len();
+        assert!(changed >= 10, "{motif:?}: only {changed} window pixels differ");
+    }
+}
+
+#[test]
+fn the_menorah_gains_a_flame_each_night() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1920u32, 1080u32);
+    let mut shot = |p: SceneParams| scene(&gpu, &mut renderer, &p, size);
+    let plain = shot(festive(Horizon::Pines, Palette::Classic, Motif::None, 0));
+    let area = window_box(&plain, size);
+    let mut bright = |count| {
+        let pic = shot(festive(Horizon::Pines, Palette::Classic, Motif::Menorah, count));
+        let (x0, x1, y0, y1) = area;
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let i = (y * size.0 + x) as usize * 4;
+                pic[i] > 235 && pic[i + 1] > 200
+            })
+            .count()
+    };
+    let (one, four, eight) = (bright(1), bright(4), bright(8));
+    assert!(one < four && four < eight, "flames: {one}, {four}, {eight}");
 }
 
 // ---- the Star of Bethlehem ---------------------------------------------

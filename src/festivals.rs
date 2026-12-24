@@ -31,6 +31,13 @@ pub enum Palette {
     Purple,
 }
 
+impl Palette {
+    /// Its number in the shader's table (`Classic` is 0).
+    pub fn id(self) -> f32 {
+        self as u8 as f32
+    }
+}
+
 /// A small picture shown in the cabin's window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Motif {
@@ -55,6 +62,13 @@ pub enum Motif {
     Maple,
     Globe,
     Star,
+}
+
+impl Motif {
+    /// Its number in the shader (`None` is 0).
+    pub fn id(self) -> f32 {
+        self as u8 as f32
+    }
 }
 
 /// What drifts through the sky or the yard.
@@ -91,6 +105,31 @@ pub enum FireworkPalette {
     RedWhite,
     Gold,
     RedGold,
+}
+
+impl FireworkPalette {
+    /// The colours a burst picks from, linear.
+    pub fn colours(self) -> &'static [[f32; 3]] {
+        const MIXED: [[f32; 3]; 6] = [
+            [1.0, 0.62, 0.18],
+            [1.0, 0.18, 0.12],
+            [0.22, 1.0, 0.38],
+            [0.28, 0.48, 1.0],
+            [0.68, 0.3, 1.0],
+            [0.85, 0.9, 1.0],
+        ];
+        const TRICOLOUR: [[f32; 3]; 3] = [[1.0, 0.16, 0.14], [0.9, 0.93, 1.0], [0.25, 0.42, 1.0]];
+        const RED_WHITE: [[f32; 3]; 2] = [[1.0, 0.14, 0.12], [0.92, 0.94, 1.0]];
+        const GOLD: [[f32; 3]; 4] = [[1.0, 0.62, 0.16], [1.0, 0.8, 0.35], [1.0, 0.42, 0.1], [1.0, 0.92, 0.7]];
+        const RED_GOLD: [[f32; 3]; 3] = [[1.0, 0.16, 0.1], [1.0, 0.7, 0.2], [1.0, 0.45, 0.12]];
+        match self {
+            FireworkPalette::Mixed => &MIXED,
+            FireworkPalette::Tricolour => &TRICOLOUR,
+            FireworkPalette::RedWhite => &RED_WHITE,
+            FireworkPalette::Gold => &GOLD,
+            FireworkPalette::RedGold => &RED_GOLD,
+        }
+    }
 }
 
 /// A festival's fireworks.

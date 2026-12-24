@@ -99,6 +99,9 @@ struct Uniforms {
     /// then where along it is brightest.
     milky_a: [f32; 4],
     milky_b: [f32; 4],
+    /// The day's festival: the lights' palette, the window's motif, how many
+    /// candles of it are lit, and 0.
+    festival: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
     bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
@@ -201,6 +204,11 @@ impl Uniforms {
             planet_c: satellite.map_or([0.0; 4], |s| [s.place[0], s.place[1], s.glow, SATELLITE_KIND]),
             milky_a: milky.map_or([0.0; 4], |m| [m.dir[0], m.dir[1], m.offset, m.strength]),
             milky_b: milky.map_or([0.0; 4], |m| [m.core, 0.0, 0.0, 0.0]),
+            festival: if real {
+                [p.festival.palette.id(), p.festival.motif.id(), f32::from(p.festival.count), 0.0]
+            } else {
+                [0.0; 4]
+            },
             flock_more: flock.map_or([0.0; 4], |f| {
                 [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, f32::from(f.owl), f32::from(f.sleigh)]
             }),

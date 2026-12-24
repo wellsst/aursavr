@@ -245,6 +245,7 @@ mod tests {
             lights: 0.0,
             village: 0.0,
             bethlehem: 0.0,
+            festival: crate::festivals::Look::NONE,
             meteor: None,
             bursts: [None; 3],
             snow: 0.0,

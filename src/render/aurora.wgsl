@@ -79,6 +79,7 @@ struct Uniforms {
     planet_c: vec4<f32>,      // the satellite: x, y, glow, kind 5 (0 for none)
     milky_a: vec4<f32>,       // the Milky Way: direction x and y, offset, strength (0 for none)
     milky_b: vec4<f32>,       // where along it is brightest, then zeros
+    festival: vec4<f32>,      // the lights' palette, the window's motif, how many candles are lit, 0
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -578,6 +579,72 @@ fn window_over(c_in: vec3<f32>, q: vec2<f32>, at: vec2<f32>, power_in: f32, px: 
     return c;
 }
 
+// The bulb colour `hue` (0..1) picks in the festival's palette (u.festival.x:
+// 1 pink, 2 green, 3 red-white-blue, 4 red-white, 5 pastel, 6 orange and
+// purple, 7 gold, 8 red and gold, 9 blue and white, 10 rainbow, 11 purple,
+// green and gold).
+fn festival_bulb(hue: f32) -> vec3<f32> {
+    let k = min(u32(hue * 6.0), 5u);
+    let palette = u32(u.festival.x + 0.5);
+    var t = array<vec3<f32>, 6>(
+        vec3<f32>(1.0, 0.35, 0.6), vec3<f32>(1.0, 0.7, 0.82), vec3<f32>(1.0, 0.2, 0.35),
+        vec3<f32>(1.0, 0.5, 0.7), vec3<f32>(1.0, 0.9, 0.95), vec3<f32>(0.9, 0.3, 0.55));
+    switch (palette) {
+        case 2u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(0.2, 0.95, 0.4), vec3<f32>(0.5, 1.0, 0.4), vec3<f32>(1.0, 0.85, 0.3),
+                vec3<f32>(0.9, 1.0, 0.9), vec3<f32>(0.15, 0.8, 0.5), vec3<f32>(0.2, 0.95, 0.4));
+        }
+        case 3u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(1.0, 0.2, 0.18), vec3<f32>(0.95, 0.97, 1.0), vec3<f32>(0.3, 0.5, 1.0),
+                vec3<f32>(1.0, 0.2, 0.18), vec3<f32>(0.95, 0.97, 1.0), vec3<f32>(0.3, 0.5, 1.0));
+        }
+        case 4u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(1.0, 0.18, 0.15), vec3<f32>(0.95, 0.97, 1.0), vec3<f32>(1.0, 0.18, 0.15),
+                vec3<f32>(0.95, 0.97, 1.0), vec3<f32>(1.0, 0.18, 0.15), vec3<f32>(0.95, 0.97, 1.0));
+        }
+        case 5u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(1.0, 0.7, 0.85), vec3<f32>(0.6, 1.0, 0.8), vec3<f32>(0.75, 0.7, 1.0),
+                vec3<f32>(1.0, 0.95, 0.6), vec3<f32>(0.7, 0.9, 1.0), vec3<f32>(1.0, 0.8, 0.65));
+        }
+        case 6u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(1.0, 0.5, 0.1), vec3<f32>(0.62, 0.25, 0.9), vec3<f32>(1.0, 0.5, 0.1),
+                vec3<f32>(0.35, 0.95, 0.3), vec3<f32>(1.0, 0.62, 0.2), vec3<f32>(0.62, 0.25, 0.9));
+        }
+        case 7u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(1.0, 0.7, 0.2), vec3<f32>(1.0, 0.85, 0.45), vec3<f32>(1.0, 0.5, 0.15),
+                vec3<f32>(1.0, 0.95, 0.75), vec3<f32>(1.0, 0.62, 0.2), vec3<f32>(1.0, 0.78, 0.3));
+        }
+        case 8u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(1.0, 0.15, 0.1), vec3<f32>(1.0, 0.8, 0.2), vec3<f32>(1.0, 0.15, 0.1),
+                vec3<f32>(1.0, 0.55, 0.15), vec3<f32>(1.0, 0.8, 0.2), vec3<f32>(1.0, 0.2, 0.15));
+        }
+        case 9u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(0.35, 0.55, 1.0), vec3<f32>(0.92, 0.96, 1.0), vec3<f32>(0.6, 0.8, 1.0),
+                vec3<f32>(0.35, 0.55, 1.0), vec3<f32>(0.92, 0.96, 1.0), vec3<f32>(0.5, 0.7, 1.0));
+        }
+        case 10u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(1.0, 0.2, 0.2), vec3<f32>(1.0, 0.55, 0.1), vec3<f32>(1.0, 0.92, 0.25),
+                vec3<f32>(0.3, 0.95, 0.4), vec3<f32>(0.35, 0.55, 1.0), vec3<f32>(0.7, 0.35, 1.0));
+        }
+        case 11u: {
+            t = array<vec3<f32>, 6>(
+                vec3<f32>(0.62, 0.25, 0.9), vec3<f32>(0.3, 0.9, 0.4), vec3<f32>(1.0, 0.8, 0.2),
+                vec3<f32>(0.62, 0.25, 0.9), vec3<f32>(0.3, 0.9, 0.4), vec3<f32>(1.0, 0.8, 0.2));
+        }
+        default: {}
+    }
+    return t[k];
+}
+
 const BULB_R: f32 = 0.0022;
 const BULB_REACH: f32 = 0.0042; // the bulb and its halo
 
@@ -601,6 +668,9 @@ fn bulb(c: vec3<f32>, d: vec2<f32>, key: vec2<i32>, px: f32) -> vec3<f32> {
         colour = vec3<f32>(0.36, 0.95, 0.5);     // green
     } else if (hue > 0.25) {
         colour = vec3<f32>(1.0, 0.76, 0.32);     // amber
+    }
+    if (u.festival.x > 0.5) {
+        colour = festival_bulb(hue);
     }
     // A slow, gentle twinkle, each bulb in its own time.
     let shine = 0.82 + 0.18 * sin(u.time * 1.3 + turn * 251.0);
@@ -656,6 +726,7 @@ fn decorate(c_in: vec3<f32>, p: vec2<f32>, cabin: vec2<f32>, dark: vec3<f32>, px
         seen = icicles(seen, q, false, 0, u.window, px);
     }
     seen = window_over(seen, q, WINDOW_AT, u.window, px);
+    seen = window_motif(seen, q, WINDOW_AT, u.window, px);
     if (u.lights > 0.0) {
         seen = roof_bulbs(seen, q, px);
         seen = tree_bulbs(seen, q, TREE_A, 5.0, 1, px);
@@ -706,6 +777,204 @@ fn decorate_lodge(c_in: vec3<f32>, p: vec2<f32>, lodge: vec2<f32>, sm_dy: f32, d
         seen = tree_star(seen, q, LODGE_TREE_B.xy, 0.6, 6.0, px);
     }
     return to_target(seen, srgb);
+}
+
+// ---- the window's festival picture ---------------------------------------
+//
+// A small picture in the cabin's window (u.festival.y: 1 heart, 2 shamrock,
+// 3 egg, 4 menorah, 5 kinara, 6 candles, 7 crescent, 8 poppy, 9 pi, 10 lantern,
+// 11 diya, 12 flower, 13 maple leaf, 14 globe, 15 star), drawn in the pane's
+// own units: -1 to 1 across and up, with u.festival.z candles lit.
+
+fn cover(d: f32, aa: f32) -> f32 {
+    return 1.0 - smoothstep(-aa, aa, d);
+}
+
+fn sd_heart(p_in: vec2<f32>) -> f32 {
+    // iq's heart: the tip at the origin, about one unit tall.
+    let p = vec2<f32>(abs(p_in.x), p_in.y);
+    if (p.y + p.x > 1.0) {
+        let a = p - vec2<f32>(0.25, 0.75);
+        return sqrt(dot(a, a)) - sqrt(2.0) / 4.0;
+    }
+    let b = p - vec2<f32>(0.0, 1.0);
+    let m = p - 0.5 * max(p.x + p.y, 0.0);
+    return sqrt(min(dot(b, b), dot(m, m))) * sign(p.x - p.y);
+}
+
+fn sd_star5(p_in: vec2<f32>, r: f32, rf: f32) -> f32 {
+    let k1 = vec2<f32>(0.809016994375, -0.587785252292);
+    let k2 = vec2<f32>(-k1.x, k1.y);
+    var p = vec2<f32>(abs(p_in.x), p_in.y);
+    p = p - 2.0 * max(dot(k1, p), 0.0) * k1;
+    p = p - 2.0 * max(dot(k2, p), 0.0) * k2;
+    p = vec2<f32>(abs(p.x), p.y - r);
+    let ba = rf * vec2<f32>(-k1.y, k1.x) - vec2<f32>(0.0, 1.0);
+    let h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+    return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+}
+
+// A candle flame at `at` in the pane: a bright core in a small glow.
+fn pane_flame(c: vec3<f32>, p: vec2<f32>, at: vec2<f32>, aa: f32) -> vec3<f32> {
+    let d = (p - at) / vec2<f32>(0.1, 0.17);
+    let r = length(d);
+    let glow = exp(-r * r * 0.35);
+    let core = cover((r - 1.0) * 0.1, aa);
+    return mix(c + vec3<f32>(1.0, 0.55, 0.12) * (0.5 * glow), vec3<f32>(1.0, 0.95, 0.7), core);
+}
+
+fn window_motif(c_in: vec3<f32>, q: vec2<f32>, at: vec2<f32>, power: f32, px: f32) -> vec3<f32> {
+    let kind = u32(u.festival.y + 0.5);
+    if (kind == 0u) {
+        return c_in;
+    }
+    let away = q - at;
+    let edge = max(abs(away.x), abs(away.y)) - WINDOW_HW;
+    if (edge > px) {
+        return c_in;
+    }
+    let pane = 1.0 - smoothstep(-0.5 * px, 0.5 * px, edge);
+    let p = away / WINDOW_HW;
+    let aa = max(px / WINDOW_HW, 0.05);
+    let lit = u.festival.z;
+    var c = c_in;
+    let dark = vec3<f32>(0.075, 0.042, 0.03) * (0.6 + 0.4 * power);
+    switch (kind) {
+        case 1u: {   // heart
+            let d = sd_heart(vec2<f32>(p.x * 0.78, (p.y + 0.78) * 0.62)) * 1.3;
+            c = mix(c, vec3<f32>(0.95, 0.12, 0.3), cover(d, aa));
+        }
+        case 2u: {   // shamrock
+            let d = min(min(length(p - vec2<f32>(0.0, 0.4)) - 0.34, length(p - vec2<f32>(-0.36, -0.02)) - 0.34),
+                min(length(p - vec2<f32>(0.36, -0.02)) - 0.34, sd_capsule(p, vec2<f32>(0.0, -0.1), vec2<f32>(0.14, -0.88), 0.07)));
+            c = mix(c, vec3<f32>(0.1, 0.62, 0.22), cover(d, aa));
+        }
+        case 3u: {   // an egg
+            let w = 0.62 * (1.0 - 0.2 * p.y);
+            let d = (length(vec2<f32>(p.x / w, (p.y + 0.02) / 0.82)) - 1.0) * 0.6;
+            var egg = vec3<f32>(0.72, 0.66, 1.0);
+            let band = smoothstep(0.1, 0.0, abs(p.y + 0.05 + 0.1 * sin(p.x * 9.0)) - 0.12);
+            egg = mix(egg, vec3<f32>(1.0, 0.55, 0.7), band);
+            c = mix(c, egg, cover(d, aa));
+        }
+        case 4u, 5u, 6u, 11u: {   // flames on a dark pane
+            c = mix(c, dark, pane);
+            if (kind == 4u) {
+                // Nine in a row; the helper (the fifth) stands taller and is always lit.
+                c = mix(c, vec3<f32>(0.55, 0.42, 0.18), cover(sd_capsule(p, vec2<f32>(-0.84, -0.55), vec2<f32>(0.84, -0.55), 0.06), aa));
+                for (var i = 0; i < 9; i++) {
+                    let x = -0.84 + 0.21 * f32(i);
+                    let tall = i == 4;
+                    let top = select(0.0, 0.3, tall);
+                    c = mix(c, vec3<f32>(0.85, 0.78, 0.6), cover(sd_capsule(p, vec2<f32>(x, -0.5), vec2<f32>(x, top), 0.045), aa));
+                    // From the right: the helper, then the eight in turn.
+                    let rank = select(select(7.0 - f32(i), 8.0 - f32(i), i > 4), 0.0, tall);
+                    let on = tall || rank < lit;
+                    if (on && lit > 0.5) {
+                        c = pane_flame(c, p, vec2<f32>(x, top + 0.2), aa);
+                    }
+                }
+            } else if (kind == 5u) {
+                // Seven: three red, the black one, three green; lit from the
+                // black one out, left and right in turn.
+                for (var i = 0; i < 7; i++) {
+                    let x = -0.72 + 0.24 * f32(i);
+                    var body = select(vec3<f32>(0.1, 0.65, 0.2), vec3<f32>(0.85, 0.1, 0.1), i < 3);
+                    if (i == 3) {
+                        body = vec3<f32>(0.2, 0.2, 0.22);
+                    }
+                    c = mix(c, body, cover(sd_capsule(p, vec2<f32>(x, -0.5), vec2<f32>(x, -0.05), 0.07), aa));
+                    var rank = 0.0;
+                    switch (i) {
+                        case 3: { rank = 0.0; }
+                        case 0: { rank = 1.0; }
+                        case 6: { rank = 2.0; }
+                        case 1: { rank = 3.0; }
+                        case 5: { rank = 4.0; }
+                        case 2: { rank = 5.0; }
+                        default: { rank = 6.0; }
+                    }
+                    if (rank < lit) {
+                        c = pane_flame(c, p, vec2<f32>(x, 0.15), aa);
+                    }
+                }
+                c = mix(c, vec3<f32>(0.4, 0.26, 0.1), cover(sd_capsule(p, vec2<f32>(-0.85, -0.55), vec2<f32>(0.85, -0.55), 0.07), aa));
+            } else if (kind == 6u) {
+                // Four candles (the third rose, the rest purple).
+                for (var i = 0; i < 4; i++) {
+                    let x = -0.6 + 0.4 * f32(i);
+                    let body = select(vec3<f32>(0.55, 0.25, 0.8), vec3<f32>(0.95, 0.45, 0.65), i == 2);
+                    c = mix(c, body, cover(sd_capsule(p, vec2<f32>(x, -0.65), vec2<f32>(x, -0.1), 0.1), aa));
+                    if (f32(i) < lit) {
+                        c = pane_flame(c, p, vec2<f32>(x, 0.12), aa);
+                    }
+                }
+            } else {
+                // Three diyas, small clay lamps, each with its flame.
+                for (var i = 0; i < 3; i++) {
+                    let centre = vec2<f32>(-0.6 + 0.6 * f32(i), -0.45);
+                    let a = p - centre;
+                    let bowl = max(length(a) - 0.28, a.y);
+                    c = mix(c, vec3<f32>(0.8, 0.35, 0.12), cover(bowl, aa));
+                    c = pane_flame(c, p, centre + vec2<f32>(0.0, 0.2), aa);
+                }
+            }
+        }
+        case 7u: {   // crescent and star on a night-blue pane
+            c = mix(c, vec3<f32>(0.04, 0.07, 0.22) * (0.7 + 0.3 * power), pane);
+            let d = max(length(p - vec2<f32>(-0.1, 0.0)) - 0.66, -(length(p - vec2<f32>(0.2, 0.1)) - 0.58));
+            c = mix(c, vec3<f32>(1.0, 0.9, 0.55), cover(d, aa));
+            c = mix(c, vec3<f32>(1.0, 0.95, 0.75), cover(sd_star5(p - vec2<f32>(0.52, 0.2), 0.2, 0.45), aa));
+        }
+        case 8u: {   // a poppy
+            let a = atan2(p.y, p.x);
+            let petal = length(p) - (0.66 + 0.08 * cos(5.0 * a));
+            c = mix(c, vec3<f32>(0.85, 0.08, 0.08), cover(petal, aa));
+            c = mix(c, vec3<f32>(0.08, 0.05, 0.05), cover(length(p) - 0.16, aa));
+        }
+        case 9u: {   // pi
+            let ink = vec3<f32>(0.12, 0.06, 0.04);
+            var d = sd_capsule(p, vec2<f32>(-0.75, 0.55), vec2<f32>(0.75, 0.55), 0.11);
+            d = min(d, sd_capsule(p, vec2<f32>(-0.36, 0.55), vec2<f32>(-0.46, -0.72), 0.11));
+            d = min(d, sd_capsule(p, vec2<f32>(0.3, 0.55), vec2<f32>(0.3, -0.45), 0.11));
+            d = min(d, sd_capsule(p, vec2<f32>(0.3, -0.45), vec2<f32>(0.5, -0.72), 0.11));
+            c = mix(c, ink, cover(d, aa));
+        }
+        case 10u: {  // a red lantern
+            let body = (length((p - vec2<f32>(0.0, 0.05)) / vec2<f32>(0.58, 0.5)) - 1.0) * 0.5;
+            c = mix(c, vec3<f32>(0.9, 0.08, 0.06), cover(body, aa));
+            let cap = min(sd_capsule(p, vec2<f32>(-0.18, 0.58), vec2<f32>(0.18, 0.58), 0.07), sd_capsule(p, vec2<f32>(-0.18, -0.5), vec2<f32>(0.18, -0.5), 0.07));
+            c = mix(c, vec3<f32>(1.0, 0.8, 0.25), cover(min(cap, sd_capsule(p, vec2<f32>(0.0, -0.55), vec2<f32>(0.0, -0.95), 0.04)), aa));
+        }
+        case 12u: {  // a flower
+            var d = length(p) - 0.2;
+            var petals = 1.0;
+            for (var k = 0; k < 5; k++) {
+                let a = 1.5707963 + 1.2566371 * f32(k);
+                petals = min(petals, length(p - 0.45 * vec2<f32>(cos(a), sin(a))) - 0.3);
+            }
+            c = mix(c, vec3<f32>(1.0, 0.4, 0.62), cover(petals, aa));
+            c = mix(c, vec3<f32>(1.0, 0.85, 0.2), cover(d, aa));
+        }
+        case 13u: {  // a maple leaf
+            let a = atan2(p.x, p.y);
+            let leaf = length(p - vec2<f32>(0.0, 0.1)) - 0.82 * (0.5 + 0.5 * abs(cos(2.5 * a)));
+            c = mix(c, vec3<f32>(0.9, 0.1, 0.08), cover(min(leaf, sd_capsule(p, vec2<f32>(0.0, -0.3), vec2<f32>(0.0, -0.85), 0.06)), aa));
+        }
+        case 14u: {  // the Earth
+            c = mix(c, vec3<f32>(0.03, 0.06, 0.2), pane);
+            let ball = length(p) - 0.78;
+            c = mix(c, vec3<f32>(0.15, 0.42, 0.95), cover(ball, aa));
+            let land = min(length(p - vec2<f32>(-0.25, 0.2)) - 0.3, length(p - vec2<f32>(0.3, -0.2)) - 0.27);
+            c = mix(c, vec3<f32>(0.2, 0.72, 0.3), cover(max(land, ball + 0.04), aa));
+        }
+        default: {   // a star on a blue pane
+            c = mix(c, vec3<f32>(0.05, 0.09, 0.32) * (0.7 + 0.3 * power), pane);
+            c = mix(c, vec3<f32>(1.0, 1.0, 1.0), cover(sd_star5(p + vec2<f32>(0.0, 0.1), 0.78, 0.42), aa));
+        }
+    }
+    // (Nothing leaves the pane.)
+    return mix(c_in, c, pane);
 }
 
 // ---- the cosy touches -----------------------------------------------------
