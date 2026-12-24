@@ -601,7 +601,8 @@ mod tests {
         assert!(seen(eve, auto, true, real));
         assert!(seen(eve, auto, false, real), "the wildlife switch is not the sleigh's");
         assert!(!seen(Some(Date { month: 12, day: 10 }), auto, true, real), "not before the 22nd");
-        assert!(!seen(Some(Date { month: 12, day: 26 }), auto, true, real), "gone by Boxing Day");
+        assert!(seen(Some(Date { month: 12, day: 31 }), auto, true, real), "still flying on New Year's Eve");
+        assert!(!seen(Some(Date { month: 1, day: 10 }), auto, true, real), "gone after Twelfth Night");
         assert!(!seen(eve, Occasions::Off, true, real), "occasions off");
         assert!(!seen(None, auto, true, real), "no date");
         assert!(!seen(eve, auto, true, Realism::Efficient), "Efficient draws none");

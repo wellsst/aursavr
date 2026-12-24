@@ -194,13 +194,19 @@ pub fn occasion(date: Date) -> Occasion {
 }
 
 /// The sleigh: a rumour on the 22nd, more on the 23rd, about every five
-/// minutes on Christmas Eve, and less often on Christmas Day.
+/// minutes on Christmas Eve, then still now and then through the days to the
+/// year's end, with the New Year's celebrations (every ten minutes on the
+/// 31st and 1 January), and a last few to Twelfth Night.
 fn sleigh(date: Date) -> f32 {
     match (date.month, date.day) {
         (12, 22) => 1.0,
         (12, 23) => 3.0,
         (12, 24) => 12.0,
-        (12, 25) => 4.0,
+        (12, 25) => 6.0,
+        (12, 26..=30) => 3.0,
+        (12, 31) | (1, 1) => 6.0,
+        (1, 2..=3) => 3.0,
+        (1, 4..=6) => 1.0,
         _ => 0.0,
     }
 }
@@ -427,12 +433,22 @@ mod tests {
     }
 
     #[test]
-    fn the_sleigh_builds_to_christmas_eve_and_is_gone_by_boxing_day() {
+    fn the_sleigh_builds_to_christmas_eve_and_keeps_flying_through_new_year_to_twelfth_night() {
         let rate = |m, d| on(m, d).sleigh_per_hour;
-        assert_eq!((rate(12, 21), rate(12, 26), rate(1, 1), rate(7, 4)), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!((rate(12, 21), rate(1, 7), rate(2, 1), rate(7, 4)), (0.0, 0.0, 0.0, 0.0));
         assert!(rate(12, 22) > 0.0 && rate(12, 22) < rate(12, 23) && rate(12, 23) < rate(12, 24));
-        assert!(rate(12, 25) > 0.0 && rate(12, 25) < rate(12, 24), "less often on the day");
         assert!(rate(12, 24) >= 12.0, "about every five minutes on the Eve");
+        assert!(rate(12, 25) > 0.0 && rate(12, 25) < rate(12, 24), "less often on the day");
+        // Every day from the 22nd to Twelfth Night has some.
+        for day in 22..=31 {
+            assert!(rate(12, day) > 0.0, "12-{day}");
+        }
+        for day in 1..=6 {
+            assert!(rate(1, day) > 0.0, "1-{day}");
+        }
+        // The New Year's celebrations are busier than the days around them.
+        assert!(rate(12, 31) > rate(12, 30) && rate(1, 1) > rate(1, 2));
+        assert_eq!(rate(12, 31), rate(1, 1));
     }
 
     #[test]
