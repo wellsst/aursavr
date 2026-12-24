@@ -18,6 +18,8 @@ pub struct Occasion {
     /// The Christmas village's second cabin, 0 (not there) to 1: how brightly
     /// its windows shine.
     pub village: f32,
+    /// The Star of Bethlehem, 0 (not in the sky) to 1: how brightly it shines.
+    pub bethlehem: f32,
     /// Father Christmas's sleigh crossing the sky per hour, on average, on
     /// each screen (12 or more is one every five minutes, as often as it can).
     pub sleigh_per_hour: f32,
@@ -45,6 +47,7 @@ impl Occasion {
         window: 0.0,
         lights: 0.0,
         village: 0.0,
+        bethlehem: 0.0,
         sleigh_per_hour: 0.0,
         meteors_per_minute: 0.0,
         fireworks_per_minute: 0.0,
@@ -181,6 +184,7 @@ pub fn occasion(date: Date) -> Occasion {
         window: window(date),
         lights: lights(date),
         village: village(date),
+        bethlehem: bethlehem(date),
         sleigh_per_hour: sleigh(date),
         meteors_per_minute: meteor_rate(date),
         fireworks_per_minute,
@@ -190,6 +194,19 @@ pub fn occasion(date: Date) -> Occasion {
         halloween: halloween(date),
         geese_per_hour: geese(date),
         loons_per_hour: loons(date),
+    }
+}
+
+/// The Star of Bethlehem: it rises on Christmas Eve and shines brighter
+/// through the twelve days of Christmas, brightest on Epiphany (6 January),
+/// then is gone.
+fn bethlehem(date: Date) -> f32 {
+    match (date.month, date.day) {
+        (12, 24) => 0.5,
+        (12, 25..=31) => 0.7,
+        (1, 1..=5) => 0.85,
+        (1, 6) => 1.0,
+        _ => 0.0,
     }
 }
 
@@ -430,6 +447,18 @@ mod tests {
         assert!(on(1, 17).lights > 0.0 && on(1, 15).lights > on(1, 16).lights);
         assert_eq!(on(1, 18).lights, 0.0);
         assert_eq!(on(6, 24).lights, 0.0);
+    }
+
+    #[test]
+    fn the_star_of_bethlehem_rises_on_christmas_eve_and_is_brightest_on_epiphany() {
+        let star = |m, d| on(m, d).bethlehem;
+        assert_eq!((star(12, 23), star(1, 7), star(2, 1), star(7, 4)), (0.0, 0.0, 0.0, 0.0));
+        assert!(star(12, 24) > 0.0 && star(12, 24) < star(12, 25));
+        assert!(star(12, 25) <= star(1, 1) && star(1, 1) <= star(1, 5) && star(1, 5) < star(1, 6));
+        assert_eq!(star(1, 6), 1.0);
+        for day in 24..=31 {
+            assert!(star(12, day) > 0.0, "12-{day}");
+        }
     }
 
     #[test]

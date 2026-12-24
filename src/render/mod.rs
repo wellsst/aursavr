@@ -71,7 +71,8 @@ struct Uniforms {
     halloween: f32,
     /// How brightly the Christmas village's second cabin shines; 0 for none.
     village: f32,
-    _village_pad: f32,
+    /// How brightly the Star of Bethlehem shines; 0 for none.
+    bethlehem: f32,
     /// The meteor's start (x, y) and heading (x, y).
     meteor_place: [f32; 4],
     /// The moon's place (x, y), radius and phase; radius 0 when there is none.
@@ -181,7 +182,7 @@ impl Uniforms {
             halloween: if real { p.halloween } else { 0.0 },
             // (The village stands where the first cabin does, in the shader.)
             village: if real { p.village } else { 0.0 },
-            _village_pad: 0.0,
+            bethlehem: if real { p.bethlehem } else { 0.0 },
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
             moon_place: moon.map_or([0.0; 4], |m| [m.place[0], m.place[1], m.radius, m.phase]),
             flock_place: flock.map_or([0.0; 4], |f| [f.y, f.dir, f.progress, f.size]),
@@ -242,6 +243,7 @@ pub struct Renderer {
     meteor_pipeline: wgpu::RenderPipeline,
     moon_pipeline: wgpu::RenderPipeline,
     planet_pipeline: wgpu::RenderPipeline,
+    star_pipeline: wgpu::RenderPipeline,
     milky_pipeline: wgpu::RenderPipeline,
     /// Draws the firework bursts over it too.
     burst_pipeline: wgpu::RenderPipeline,
@@ -478,6 +480,17 @@ impl Renderer {
             Some(screen),
             "planet pipeline",
         );
+        let star_entry = if srgb { "fs_star_srgb" } else { "fs_star" };
+        let star_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_star",
+            star_entry,
+            target_format,
+            Some(screen),
+            "star of bethlehem pipeline",
+        );
         let meteor_pipeline = fullscreen_pipeline(
             device,
             &module,
@@ -562,6 +575,7 @@ impl Renderer {
             meteor_pipeline,
             moon_pipeline,
             planet_pipeline,
+            star_pipeline,
             milky_pipeline,
             burst_pipeline,
             flake_pipeline,
@@ -689,6 +703,10 @@ impl Renderer {
                 // has no size).
                 pass.set_pipeline(&self.planet_pipeline);
                 pass.draw(0..18, 0..1);
+            }
+            if uniforms.bethlehem > 0.0 {
+                pass.set_pipeline(&self.star_pipeline);
+                pass.draw(0..6, 0..1);
             }
             if uniforms.moon_place[2] > 0.0 {
                 pass.set_pipeline(&self.moon_pipeline);

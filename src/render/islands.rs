@@ -244,6 +244,7 @@ mod tests {
             window: 0.0,
             lights: 0.0,
             village: 0.0,
+            bethlehem: 0.0,
             meteor: None,
             bursts: [None; 3],
             snow: 0.0,

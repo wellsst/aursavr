@@ -34,6 +34,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         window: 0.0,
         lights: 0.0,
         village: 0.0,
+        bethlehem: 0.0,
         meteor: None,
         bursts: [None; 3],
         snow: 0.0,
@@ -892,7 +893,7 @@ fn efficient_ignores_the_meteor() {
 fn warm(px: &[u8], (w, _): (u32, u32)) -> Vec<(u32, u32)> {
     px.chunks_exact(4)
         .enumerate()
-        .filter(|(_, c)| c[0] > 120 && c[0] > c[2] + 60)
+        .filter(|(_, c)| c[0] > 120 && u16::from(c[0]) > u16::from(c[2]) + 60)
         .map(|(i, _)| (i as u32 % w, i as u32 / w))
         .collect()
 }
@@ -1042,6 +1043,99 @@ fn the_chimney_smokes_on_every_horizon_and_the_smoke_drifts() {
         let later = changed_in_box(&bare_later, &lit_later, size.0, area);
         let moved = smoke.iter().filter(|i| !later.contains(i)).count() + later.iter().filter(|i| !smoke.contains(i)).count();
         assert!(moved >= 20, "{hz:?}: the smoke stood still ({moved} pixels differ)");
+    }
+}
+
+// ---- the Star of Bethlehem ---------------------------------------------
+
+#[test]
+fn the_star_of_bethlehem_lights_the_sky_only_and_grows_with_its_strength() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    for hz in Horizon::ALL {
+        let base = realistic(hz);
+        let mut shot = |bethlehem| scene(&gpu, &mut renderer, &SceneParams { bethlehem, ..base }, size);
+        let (none, dim, full) = (shot(0.0), shot(0.4), shot(1.0));
+        let (lit_dim, lit_full) = (changed_pixels(&none, &dim), changed_pixels(&none, &full));
+        assert!(lit_full >= 300, "{hz:?}: the star hardly shows ({lit_full} pixels)");
+        assert!(lit_dim > 0 && lit_dim < lit_full, "{hz:?}: dim {lit_dim}, full {lit_full}");
+        assert!(
+            none.chunks_exact(4).zip(full.chunks_exact(4)).all(|(a, b)| luma(b) + 3 >= luma(a)),
+            "{hz:?}: the star darkened something"
+        );
+        // It is warm: its brightest changed pixel is gold, not blue.
+        let brightest = none
+            .chunks_exact(4)
+            .zip(full.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .map(|(_, b)| b)
+            .max_by_key(|b| luma(b))
+            .unwrap();
+        assert!(brightest[0] >= brightest[2], "{hz:?}: not warm ({brightest:?})");
+        // Tall and thin, with a ray: it spans more rows than a round glow would.
+        let rows: std::collections::BTreeSet<u32> = none
+            .chunks_exact(4)
+            .zip(full.chunks_exact(4))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| i as u32 / size.0)
+            .collect();
+        assert!(rows.len() >= 60, "{hz:?}: only {} rows", rows.len());
+    }
+}
+
+#[test]
+fn efficient_draws_no_star_of_bethlehem() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let base = params(6, Horizon::Pines);
+    let lit = SceneParams { bethlehem: 1.0, ..base };
+    assert!(render(&gpu, &mut renderer, &base) == render(&gpu, &mut renderer, &lit));
+}
+
+#[test]
+fn icicles_hang_from_the_roof_edge_only_when_snow_lies() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1920u32, 1080u32);
+    for hz in [Horizon::Pines, Horizon::Forest, Horizon::Lake, Horizon::Flat] {
+        let mut shot = |snow| {
+            let p = SceneParams { window: 1.0, snow, ..realistic(hz) };
+            scene(&gpu, &mut renderer, &p, size)
+        };
+        let (bare, snowy) = (shot(0.0), shot(0.9));
+        // A box under the first cabin's right-hand slope (no window there).
+        let (wx, wy, h) = {
+            let w = warm(&snowy, size);
+            assert!(!w.is_empty(), "{hz:?}: no window");
+            let n = w.len() as f64;
+            (
+                w.iter().map(|&(x, _)| f64::from(x)).sum::<f64>() / n,
+                w.iter().map(|&(_, y)| f64::from(y)).sum::<f64>() / n,
+                f64::from(size.1),
+            )
+        };
+        let foot = wy + 0.012 * h;
+        let cx = wx + 0.011 * h;      // the cabin's middle
+        // Just under the right slope: 0.008..0.026 along, 0.006..0.020 up.
+        let area = (
+            (cx + 0.004 * h) as u32,
+            (cx + 0.030 * h) as u32,
+            (foot - 0.026 * h) as u32,
+            (foot - 0.006 * h) as u32,
+        );
+        let pale_in = |px: &[u8]| {
+            (area.2..area.3)
+                .flat_map(|y| (area.0..area.1).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let i = (y * size.0 + x) as usize * 4;
+                    px[i + 2] > 120 && px[i + 1] > 105
+                })
+                .count()
+        };
+        let (a, b) = (pale_in(&bare), pale_in(&snowy));
+        assert!(b >= a + 10, "{hz:?}: no icicles under the roof ({a} pale pixels bare, {b} with snow)");
     }
 }
 

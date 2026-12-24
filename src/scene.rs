@@ -167,6 +167,9 @@ pub struct SceneParams {
     /// The Christmas village's second cabin, 0 (not there) to 1: how brightly
     /// its windows shine. It stands only where the first cabin does.
     pub village: f32,
+    /// The Star of Bethlehem in the sky, 0 (not there) to 1: how brightly it
+    /// shines.
+    pub bethlehem: f32,
     /// The shooting star in flight, if any.
     pub meteor: Option<Meteor>,
     /// The firework bursts showing now.
@@ -277,6 +280,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         window: 0.0,
         lights: 0.0,
         village: 0.0,
+        bethlehem: 0.0,
         meteor: None,
         bursts: [None; LANES],
         snow: 0.0,
@@ -304,6 +308,7 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.window = today.window;
     p.lights = today.lights;
     p.village = today.village;
+    p.bethlehem = today.bethlehem;
     // (A flying sleigh keeps its place when the wildlife is let out: see
     // add_wildlife.)
     p.flock = sleigh(t, today.sleigh_per_hour, p.seed);
@@ -621,6 +626,20 @@ mod tests {
                 assert!(p.flock.is_some_and(|f| f.sleigh), "t {t}: the sleigh was pushed out");
             }
         }
+    }
+
+    #[test]
+    fn the_star_of_bethlehem_follows_the_calendar_and_is_realistic_only() {
+        let star = |realism, occasions, month, day| {
+            let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 1);
+            decorate(&mut p, occasions, Some(Date { month, day }), 0.0);
+            p.bethlehem
+        };
+        let (real, auto) = (Realism::Realistic, Occasions::Auto);
+        assert_eq!(star(real, auto, 12, 10), 0.0);
+        assert!(star(real, auto, 12, 25) > 0.0);
+        assert_eq!(star(real, Occasions::Off, 12, 25), 0.0, "occasions off");
+        assert_eq!(star(Realism::Efficient, auto, 12, 25), 0.0, "Efficient draws none");
     }
 
     #[test]

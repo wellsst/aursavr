@@ -65,7 +65,7 @@ struct Uniforms {
     fireflies: f32,      // how many of the fireflies are out, 0..1
     halloween: f32,      // how far into Halloween it is, 0..1
     village: f32,        // the village's second cabin: 0 none .. 1 (see lodge_x)
-    village_pad: f32,
+    bethlehem: f32,      // the Star of Bethlehem: 0 none .. 1
     meteor_place: vec4<f32>, // start (x as a fraction of the width, y), heading
     moon_place: vec4<f32>,   // x (a fraction of the width), y, radius, phase; radius 0 for none
     flock_place: vec4<f32>,  // the geese's height, heading, progress across the sky, wingspan
@@ -652,6 +652,9 @@ fn decorate(c_in: vec3<f32>, p: vec2<f32>, cabin: vec2<f32>, dark: vec3<f32>, px
     }
     var seen = select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), srgb);
     seen = window_spill(seen, q, WINDOW_AT, u.window);
+    if (u.snow > 0.05) {
+        seen = icicles(seen, q, false, 0, u.window, px);
+    }
     seen = window_over(seen, q, WINDOW_AT, u.window, px);
     if (u.lights > 0.0) {
         seen = roof_bulbs(seen, q, px);
@@ -687,6 +690,9 @@ fn decorate_lodge(c_in: vec3<f32>, p: vec2<f32>, lodge: vec2<f32>, sm_dy: f32, d
     var seen = select(c, pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), srgb);
     seen = window_spill(seen, q, LODGE_WINDOW_A, u.village);
     seen = window_spill(seen, q, LODGE_WINDOW_B, u.village);
+    if (u.snow > 0.05) {
+        seen = icicles(seen, q, true, 1, u.village, px);
+    }
     seen = window_over(seen, q, LODGE_WINDOW_A, u.village, px);
     seen = window_over(seen, q, LODGE_WINDOW_B, u.village, px);
     if (u.snow > 0.2) {
@@ -714,6 +720,36 @@ fn window_spill(c: vec3<f32>, q: vec2<f32>, at: vec2<f32>, power: f32) -> vec3<f
     let on_ground = 1.0 - smoothstep(-0.003, 0.002, q.y);
     let pool = exp(-dot(d, d)) * on_ground;
     return c + vec3<f32>(0.13, 0.075, 0.025) * (power * pool * (0.55 + 0.45 * min(u.snow * 1.5, 1.0)));
+}
+
+// Icicles hanging under a roof's two slopes, once snow lies: thin, tapering,
+// pale blue-white, each its own length, longer toward the eaves. `lodge`
+// picks the lodge's roof, `key` keeps the two cabins' icicles different, and
+// the roof's glow (`warmth`, the window's power) tints them a little warm.
+fn icicles(c: vec3<f32>, q: vec2<f32>, lodge: bool, key: i32, warmth: f32, px: f32) -> vec3<f32> {
+    let hw = select(CABIN_HW, LODGE_HW, lodge);
+    let step_x = 0.0042;
+    let k = round(q.x / step_x - 0.5);
+    let x = (k + 0.5) * step_x;
+    if (abs(x) > hw - 0.002) {
+        return c;
+    }
+    let id = vec2<i32>(i32(k), key);
+    if (hash2(id, 9101u) < 0.18) {
+        return c;
+    }
+    let edge = select(roof_height(x), lodge_roof(x), lodge) - 0.0055;
+    let reach = (0.0035 + 0.0085 * hash2(id, 9103u)) * (0.45 + 0.55 * abs(x) / hw);
+    let t = (edge - q.y) / reach;
+    if (t < -0.15 || t > 1.05) {
+        return c;
+    }
+    let half_width = 0.00075 * (1.0 - clamp(t, 0.0, 1.0));
+    let cover = (1.0 - smoothstep(half_width - px, half_width + px, abs(q.x - x)))
+        * smoothstep(-0.15, 0.05, t) * (1.0 - smoothstep(0.95, 1.05, t));
+    let glint = 0.85 + 0.15 * sin(u.time * 2.3 + hash2(id, 9107u) * 40.0);
+    let ice = vec3<f32>(0.74, 0.86, 1.0) * glint + vec3<f32>(0.2, 0.1, 0.0) * warmth;
+    return mix(c, ice, cover * min(u.snow * 3.0, 1.0) * 0.9);
 }
 
 // A four-pointed golden star on the tree whose tip is at `top`, `size` times
@@ -2258,6 +2294,82 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_planet_srgb(in: PlanetOut) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(planet_light(in), vec3<f32>(2.2)), 1.0);
+}
+
+// ---- the Star of Bethlehem -------------------------------------------------
+//
+// One bright golden star, long-rayed (a vertical beam longer than the cross
+// arm), at a fixed place in the sky like the moon, kept clear of the moon.
+// Drawn as light behind the land at the target's resolution.
+
+const STAR_REACH_X: f32 = 60.0;    // the quad's half-size, in target pixels
+const STAR_REACH_Y: f32 = 130.0;
+
+// Where the star is on the screen: its own place, or the mirrored one if the
+// moon is near.
+fn star_center() -> vec2<f32> {
+    let a = sky_to_screen(vec2<f32>(0.34, 0.66));
+    let b = sky_to_screen(vec2<f32>(0.66, 0.66));
+    if (u.moon_place.z > 0.0 && length(moon_center() - a) < 0.2) {
+        return b;
+    }
+    return a;
+}
+
+struct StarOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_star(@builtin(vertex_index) i: u32) -> StarOut {
+    let aspect = u.res.x / u.res.y;
+    let k = band_corner(i);
+    let reach = vec2<f32>(STAR_REACH_X, STAR_REACH_Y) * u.target_px;
+    let p = star_center()
+        + vec2<f32>(select(-reach.x, reach.x, (k & 1u) == 1u), select(-reach.y, reach.y, (k >> 1u) == 1u));
+    var out: StarOut;
+    out.uv = vec2<f32>(p.x / aspect + 0.5, 1.0 - p.y);
+    out.pos = vec4<f32>(out.uv.x * 2.0 - 1.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+fn star_light(in: StarOut) -> vec3<f32> {
+    let p = screen_pos(in.uv);
+    let dims = textureDimensions(land_cols);
+    let px = (u.res.x / u.res.y) / f32(dims.x);
+    if (land_hides(in.uv, p, px)) {
+        return vec3<f32>(0.0);
+    }
+    // Its distance from the middle, in target pixels (y up on the screen).
+    let d = (p - star_center()) / u.target_px;
+    let s = clamp(u.bethlehem, 0.0, 1.0);
+    let twinkle = 0.92 + 0.08 * sin(u.time * 1.3) * sin(u.time * 0.37 + 1.0);
+    let r2 = dot(d, d);
+    let core = exp(-r2 / (2.0 * 2.2 * 2.2));
+    let halo = 0.07 * exp(-r2 / (2.0 * 9.0 * 9.0));
+    // Rays: the upright pair a little longer than the diagonal pair, all thin
+    // and getting longer as the star brightens.
+    let up = exp(-abs(d.x) / 1.0) * exp(-abs(d.y) / (9.0 + 15.0 * s))
+        + exp(-abs(d.y) / 1.0) * exp(-abs(d.x) / (7.0 + 11.0 * s));
+    let diag = vec2<f32>(d.x + d.y, d.x - d.y) * 0.70710678;
+    let slant = exp(-abs(diag.x) / 0.9) * exp(-abs(diag.y) / (4.0 + 7.0 * s))
+        + exp(-abs(diag.y) / 0.9) * exp(-abs(diag.x) / (4.0 + 7.0 * s));
+    // A faint tail trails below, like the old pictures of it.
+    let tail = 0.2 * exp(-abs(d.x) / (1.6 + 0.04 * max(-d.y, 0.0))) * exp(-max(-d.y, 0.0) / (30.0 + 30.0 * s)) * step(d.y, 0.0)
+        * (1.0 - smoothstep(80.0, 128.0, -d.y));
+    let light = (1.2 * core + halo + 0.5 * up + 0.28 * slant + tail) * (0.35 + 0.65 * s) * twinkle;
+    return encode(vec3<f32>(1.0, 0.88, 0.55) * light);
+}
+
+@fragment
+fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(star_light(in), 1.0);
+}
+
+@fragment
+fn fs_star_srgb(in: StarOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(star_light(in), vec3<f32>(2.2)), 1.0);
 }
 
 // ---- the Milky Way -----------------------------------------------------
