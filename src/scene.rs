@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn wildlife_shows_when_on_in_season_and_realistic() {
-        let april = Some(Date { month: 4, day: 5 });
+        let april = Some(Date::md(4, 5));
         // Whether geese (not the owl, who flies all year) are in the sky at
         // any of 2000 moments over a day.
         let seen = |on, date, realism, occasions| {
@@ -445,7 +445,7 @@ mod tests {
         assert!(seen(true, april, real, auto));
         assert!(!seen(false, april, real, auto), "switched off");
         assert!(!seen(true, None, real, auto), "no date");
-        assert!(!seen(true, Some(Date { month: 1, day: 15 }), real, auto), "out of season");
+        assert!(!seen(true, Some(Date::md(1, 15)), real, auto), "out of season");
         assert!(!seen(true, april, Realism::Efficient, auto), "Efficient draws none");
         // It is no occasion: occasions off does not take it away.
         assert!(seen(true, april, real, Occasions::Off));
@@ -532,8 +532,8 @@ mod tests {
 
     #[test]
     fn an_owl_flies_all_year_and_never_with_geese() {
-        let summer = Some(Date { month: 7, day: 15 });
-        let april = Some(Date { month: 4, day: 5 });
+        let summer = Some(Date::md(7, 15));
+        let april = Some(Date::md(4, 5));
         let day = |on, date, realism| {
             (0..2000)
                 .map(|i| {
@@ -564,11 +564,11 @@ mod tests {
                 p.loon.is_some()
             })
         };
-        let (real, july) = (Realism::Realistic, Some(Date { month: 7, day: 15 }));
+        let (real, july) = (Realism::Realistic, Some(Date::md(7, 15)));
         assert!(seen(true, july, real, Horizon::Lake));
         assert!(!seen(false, july, real, Horizon::Lake), "switched off");
         assert!(!seen(true, None, real, Horizon::Lake), "no date, no season");
-        assert!(!seen(true, Some(Date { month: 1, day: 15 }), real, Horizon::Lake), "frozen");
+        assert!(!seen(true, Some(Date::md(1, 15)), real, Horizon::Lake), "frozen");
         assert!(!seen(true, july, Realism::Efficient, Horizon::Lake), "Efficient draws none");
         for horizon in [Horizon::Pines, Horizon::Mountains, Horizon::Flat, Horizon::Forest] {
             assert!(!seen(true, july, real, horizon), "{horizon:?} has no water");
@@ -584,7 +584,7 @@ mod tests {
                 p.visitor.is_some()
             })
         };
-        let (real, july) = (Realism::Realistic, Some(Date { month: 7, day: 15 }));
+        let (real, july) = (Realism::Realistic, Some(Date::md(7, 15)));
         assert!(seen(true, july, real));
         assert!(seen(true, None, real), "a walker needs no date");
         assert!(!seen(false, july, real), "switched off");
@@ -602,12 +602,12 @@ mod tests {
                 p.flock.is_some_and(|f| f.sleigh)
             })
         };
-        let (eve, real, auto) = (Some(Date { month: 12, day: 24 }), Realism::Realistic, Occasions::Auto);
+        let (eve, real, auto) = (Some(Date::md(12, 24)), Realism::Realistic, Occasions::Auto);
         assert!(seen(eve, auto, true, real));
         assert!(seen(eve, auto, false, real), "the wildlife switch is not the sleigh's");
-        assert!(!seen(Some(Date { month: 12, day: 10 }), auto, true, real), "not before the 22nd");
-        assert!(seen(Some(Date { month: 12, day: 31 }), auto, true, real), "still flying on New Year's Eve");
-        assert!(!seen(Some(Date { month: 1, day: 10 }), auto, true, real), "gone after Twelfth Night");
+        assert!(!seen(Some(Date::md(12, 10)), auto, true, real), "not before the 22nd");
+        assert!(seen(Some(Date::md(12, 31)), auto, true, real), "still flying on New Year's Eve");
+        assert!(!seen(Some(Date::md(1, 10)), auto, true, real), "gone after Twelfth Night");
         assert!(!seen(eve, Occasions::Off, true, real), "occasions off");
         assert!(!seen(None, auto, true, real), "no date");
         assert!(!seen(eve, auto, true, Realism::Efficient), "Efficient draws none");
@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn nothing_else_flies_with_the_sleigh() {
-        let eve = Some(Date { month: 12, day: 24 });
+        let eve = Some(Date::md(12, 24));
         for i in 0..2000 {
             let t = i as f32 * 7.0;
             let mut p = scene_params(&Config { realism: Realism::Realistic, ..cfg() }, 0.0, 4);
@@ -632,7 +632,7 @@ mod tests {
     fn the_star_of_bethlehem_follows_the_calendar_and_is_realistic_only() {
         let star = |realism, occasions, month, day| {
             let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 1);
-            decorate(&mut p, occasions, Some(Date { month, day }), 0.0);
+            decorate(&mut p, occasions, Some(Date::md(month, day)), 0.0);
             p.bethlehem
         };
         let (real, auto) = (Realism::Realistic, Occasions::Auto);
@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn decorate_only_when_auto_dated_and_realistic() {
-        let christmas = Some(Date { month: 12, day: 25 });
+        let christmas = Some(Date::md(12, 25));
         let plain = scene_params(&cfg(), 0.0, 1);
         let dressed = |realism, occasions, date| {
             let mut p = scene_params(&Config { realism, ..cfg() }, 0.0, 1);
@@ -669,7 +669,7 @@ mod tests {
         let at = |month, day| {
             let mut p = scene_params(&cfg(), 0.0, 1);
             p.realism = Realism::Realistic;
-            decorate(&mut p, Occasions::Auto, Some(Date { month, day }), 0.0);
+            decorate(&mut p, Occasions::Auto, Some(Date::md(month, day)), 0.0);
             p.village
         };
         assert_eq!((at(12, 19), at(12, 20), at(12, 25)), (0.0, 0.2, 1.0));
@@ -683,7 +683,7 @@ mod tests {
                 .filter(|&i| {
                     let mut p = scene_params(&cfg(), 0.0, 1);
                     p.realism = Realism::Realistic;
-                    decorate(&mut p, occasions, Some(Date { month, day }), i as f32 * 0.5);
+                    decorate(&mut p, occasions, Some(Date::md(month, day)), i as f32 * 0.5);
                     p.bursts.iter().any(Option::is_some)
                 })
                 .count()
@@ -699,7 +699,7 @@ mod tests {
         let at = |month, day, occasions, t| {
             let mut p = scene_params(&cfg(), 0.0, 1);
             p.realism = Realism::Realistic;
-            decorate(&mut p, occasions, Some(Date { month, day }), t);
+            decorate(&mut p, occasions, Some(Date::md(month, day)), t);
             (p.snow, p.snowfall, p.loop_clock)
         };
         let snowing = |month, day| (0..900).any(|t| at(month, day, Occasions::Auto, t as f32).1 > 0.5);
@@ -715,7 +715,7 @@ mod tests {
         let at = |month, day, occasions, t| {
             let mut p = scene_params(&cfg(), 0.0, 1);
             p.realism = Realism::Realistic;
-            decorate(&mut p, occasions, Some(Date { month, day }), t);
+            decorate(&mut p, occasions, Some(Date::md(month, day)), t);
             (p.fireflies, p.loop_clock)
         };
         assert_eq!(at(7, 10, Occasions::Auto, 150.0), (1.0, 0.25));
@@ -728,7 +728,7 @@ mod tests {
         let at = |month, day, occasions| {
             let mut p = scene_params(&cfg(), 0.0, 1);
             p.realism = Realism::Realistic;
-            decorate(&mut p, occasions, Some(Date { month, day }), 150.0);
+            decorate(&mut p, occasions, Some(Date::md(month, day)), 150.0);
             (p.halloween, p.window > 0.0, p.loop_clock)
         };
         assert_eq!(at(10, 31, Occasions::Auto), (1.0, true, 0.25));
@@ -741,7 +741,7 @@ mod tests {
         let mut flown = 0;
         for i in 0..3000 {
             let mut p = scene_params(&cfg(), 0.0, 1);
-            decorate(&mut p, Occasions::Auto, Some(Date { month: 8, day: 12 }), i as f32 * 0.2);
+            decorate(&mut p, Occasions::Auto, Some(Date::md(8, 12)), i as f32 * 0.2);
             flown += usize::from(p.meteor.is_some());
         }
         assert!(flown > 0, "no meteor in ten minutes of the Perseids");

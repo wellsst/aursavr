@@ -1,11 +1,30 @@
 //! What the time of year asks the scene to show: a date in, a strength for
 //! each occasional item out. Northern hemisphere.
 
-/// A day of the year, without the year.
+use crate::festivals::{festival, FireworkPalette, Look};
+
+/// The year that stands in for "any year" where only the day matters.
+pub const REF_YEAR: i32 = 2026;
+
+/// A day: its month and day, and its year (which only the feasts that move
+/// from year to year look at).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Date {
+    pub year: i32,
     pub month: u8,
     pub day: u8,
+}
+
+impl Date {
+    /// A day in the reference year: for the fixed-date items, and tests.
+    pub const fn md(month: u8, day: u8) -> Date {
+        Date { year: REF_YEAR, month, day }
+    }
+
+    /// The same day in `year`.
+    pub const fn in_year(self, year: i32) -> Date {
+        Date { year, ..self }
+    }
 }
 
 /// How much of each occasional item a day shows.
@@ -39,6 +58,12 @@ pub struct Occasion {
     pub geese_per_hour: f32,
     /// Loons crossing a lake per hour, on average (zero while the ice is on).
     pub loons_per_hour: f32,
+    /// The colours the fireworks take.
+    pub firework_palette: FireworkPalette,
+    /// The day's festival (see `festivals`): the lights' colours, the
+    /// window's picture, what drifts by. Its own cabin, lights and fireworks
+    /// are already folded into the fields above.
+    pub festival: Look,
 }
 
 impl Occasion {
@@ -57,6 +82,8 @@ impl Occasion {
         halloween: 0.0,
         geese_per_hour: 0.0,
         loons_per_hour: 0.0,
+        firework_palette: FireworkPalette::Mixed,
+        festival: Look::NONE,
     };
 }
 
@@ -159,7 +186,7 @@ fn geese(date: Date) -> f32 {
     let today = day_of_year(date);
     let mut rate = 0.0f32;
     for (month, day, peak) in MIGRATIONS {
-        let apart = today.abs_diff(day_of_year(Date { month, day }));
+        let apart = today.abs_diff(day_of_year(Date::md(month, day)));
         let apart = f32::from(apart.min(YEAR_DAYS - apart));
         rate = rate.max(peak * (1.0 - apart / MIGRATION_REACH).max(0.0));
     }
@@ -171,14 +198,30 @@ fn geese(date: Date) -> f32 {
 /// to 20 October, at their busiest 1.5 a pass an hour.
 fn loons(date: Date) -> f32 {
     let today = f32::from(day_of_year(date));
-    let day = |month, day| f32::from(day_of_year(Date { month, day }));
+    let day = |month, day| f32::from(day_of_year(Date::md(month, day)));
     let arriving = ((today - day(4, 25)) / (day(5, 20) - day(4, 25))).clamp(0.0, 1.0);
     let leaving = ((day(10, 20) - today) / (day(10, 20) - day(9, 15))).clamp(0.0, 1.0);
     1.5 * arriving.min(leaving)
 }
 
-/// The occasion on `date`.
+/// The occasion on `date`: the seasons' and the festival's, together.
 pub fn occasion(date: Date) -> Occasion {
+    let season = seasons(date);
+    let feast = festival(date);
+    let mut o = Occasion {
+        window: season.window.max(feast.window),
+        lights: season.lights.max(feast.lights),
+        festival: feast,
+        ..season
+    };
+    if let Some(f) = feast.fireworks.filter(|f| f.per_minute > season.fireworks_per_minute) {
+        (o.fireworks_per_minute, o.burst_radius, o.firework_palette) = (f.per_minute, f.radius, f.palette);
+    }
+    o
+}
+
+/// What the seasons alone ask for on `date` (no festival).
+fn seasons(date: Date) -> Occasion {
     let (fireworks_per_minute, burst_radius) = fireworks(date);
     Occasion {
         window: window(date),
@@ -194,6 +237,8 @@ pub fn occasion(date: Date) -> Occasion {
         halloween: halloween(date),
         geese_per_hour: geese(date),
         loons_per_hour: loons(date),
+        firework_palette: FireworkPalette::Mixed,
+        festival: Look::NONE,
     }
 }
 
@@ -273,7 +318,7 @@ fn meteor_rate(date: Date) -> f32 {
     let today = day_of_year(date);
     let mut rate = BASE_RATE;
     for (month, day, peak) in SHOWERS {
-        let apart = today.abs_diff(day_of_year(Date { month, day }));
+        let apart = today.abs_diff(day_of_year(Date::md(month, day)));
         let apart = f32::from(apart.min(YEAR_DAYS - apart));
         rate = rate.max(BASE_RATE + (peak - BASE_RATE) * (1.0 - apart / SHOWER_REACH).max(0.0));
     }
@@ -282,24 +327,33 @@ fn meteor_rate(date: Date) -> f32 {
 
 /// A date written `MM-DD`, or `None` if it is not one.
 pub fn parse_date(s: &str) -> Option<Date> {
-    let (month, day) = s.trim().split_once('-')?;
+    parse_date_with_year(s).map(|(year, date)| date.in_year(year.unwrap_or(REF_YEAR)))
+}
+
+/// A date written `MM-DD` or `YYYY-MM-DD`: its year if it gave one, and the
+/// day (in the reference year).
+fn parse_date_with_year(s: &str) -> Option<(Option<i32>, Date)> {
+    let parts: Vec<&str> = s.trim().split('-').collect();
+    let (year, month, day) = match parts.as_slice() {
+        [month, day] => (None, *month, *day),
+        [year, month, day] => (Some(year.parse::<i32>().ok().filter(|y| (1600..=9999).contains(y))?), *month, *day),
+        _ => return None,
+    };
     let month: u8 = month.parse().ok()?;
     let day: u8 = day.parse().ok()?;
     let days = *MONTH_DAYS.get(usize::from(month.checked_sub(1)?))?;
-    (1..=days).contains(&day).then_some(Date { month, day })
+    (1..=days).contains(&day).then_some((year, Date::md(month, day)))
 }
 
 /// Today's date here: `AURSAVR_DATE` (`MM-DD`) if it names one, else the
 /// local date. `None` where neither is to be had.
 pub fn today() -> Option<Date> {
-    if let Some(date) = std::env::var("AURSAVR_DATE").ok().and_then(|v| parse_date(&v)) {
-        return Some(date);
+    let local = local_year_and_date();
+    if let Some((year, date)) = std::env::var("AURSAVR_DATE").ok().and_then(|v| parse_date_with_year(&v)) {
+        // (A date with no year is in this year.)
+        return Some(date.in_year(year.or(local.map(|(y, _)| y)).unwrap_or(REF_YEAR)));
     }
-    local_date()
-}
-
-fn local_date() -> Option<Date> {
-    local_year_and_date().map(|(_, date)| date)
+    local.map(|(_, date)| date)
 }
 
 #[cfg(windows)]
@@ -307,8 +361,9 @@ fn local_year_and_date() -> Option<(i32, Date)> {
     // SAFETY: GetLocalTime takes no input and only fills in the struct that
     // the binding owns and returns.
     let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    let date = Date { month: u8::try_from(now.wMonth).ok()?, day: u8::try_from(now.wDay).ok()? };
-    Some((i32::from(now.wYear), date))
+    let year = i32::from(now.wYear);
+    let date = Date::md(u8::try_from(now.wMonth).ok()?, u8::try_from(now.wDay).ok()?).in_year(year);
+    Some((year, date))
 }
 
 #[cfg(not(windows))]
@@ -330,17 +385,38 @@ pub fn today_moon() -> Option<f32> {
     if let Some(phase) = std::env::var("AURSAVR_MOON").ok().and_then(|v| parse_moon(&v)) {
         return Some(phase);
     }
-    let (year, local) = local_year_and_date()?;
-    let date = std::env::var("AURSAVR_DATE").ok().and_then(|v| parse_date(&v)).unwrap_or(local);
-    Some(crate::moon::phase(year, date.month, date.day))
+    let (_, local) = local_year_and_date()?;
+    let date = today().unwrap_or(local);
+    Some(crate::moon::phase(date.year, date.month, date.day))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The seasons alone, as the older tests describe them.
     fn on(month: u8, day: u8) -> Occasion {
-        occasion(Date { month, day })
+        seasons(Date::md(month, day))
+    }
+
+    #[test]
+    fn a_festival_adds_its_cabin_lights_and_fireworks_to_the_seasons() {
+        let day = |m, d| occasion(Date::md(m, d));
+        // Valentine's Day has a cabin and lights where the seasons have none.
+        assert_eq!(on(2, 14).lights, 0.0);
+        let valentine = day(2, 14);
+        assert!(valentine.window > 0.5 && valentine.lights > 0.5, "{valentine:?}");
+        assert_eq!(valentine.festival.name, "valentine");
+        // The Fourth of July has fireworks in its own colours.
+        let july = day(7, 4);
+        assert!(july.fireworks_per_minute > 1.0);
+        assert_eq!(july.firework_palette, FireworkPalette::Tricolour);
+        // New Year's Eve keeps its own show, with the mixed colours.
+        let eve = day(12, 31);
+        assert_eq!((eve.fireworks_per_minute, eve.firework_palette), (12.0, FireworkPalette::Mixed));
+        // An ordinary day is as quiet as it was.
+        assert_eq!(day(9, 10).festival, Look::NONE);
+        assert_eq!(day(9, 10).window, 0.0);
     }
 
     fn close(a: f32, b: f32) -> bool {
@@ -620,9 +696,9 @@ mod tests {
 
     #[test]
     fn parse_date_takes_only_real_dates() {
-        assert_eq!(parse_date("12-25"), Some(Date { month: 12, day: 25 }));
-        assert_eq!(parse_date(" 02-29 "), Some(Date { month: 2, day: 29 }));
-        assert_eq!(parse_date("1-5"), Some(Date { month: 1, day: 5 }));
+        assert_eq!(parse_date("12-25"), Some(Date::md(12, 25)));
+        assert_eq!(parse_date(" 02-29 "), Some(Date::md(2, 29)));
+        assert_eq!(parse_date("1-5"), Some(Date::md(1, 5)));
         for bad in ["13-01", "00-10", "02-30", "04-31", "12-00", "dec", "", "12", "12-25-1", "-1-5"] {
             assert_eq!(parse_date(bad), None, "{bad:?}");
         }

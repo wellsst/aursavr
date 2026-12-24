@@ -2,6 +2,7 @@ pub mod calendar;
 pub mod camera;
 pub mod cli;
 pub mod config;
+pub mod festivals;
 pub mod fireworks;
 pub mod frame;
 pub mod install;
