@@ -1,6 +1,6 @@
 [package]
 name = "aursavr"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "An efficient aurora screensaver for Windows, drawn on the GPU with wgpu"
 license = "MIT OR Apache-2.0"
