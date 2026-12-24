@@ -763,7 +763,7 @@ fn snowman(c: vec3<f32>, q: vec2<f32>, power: f32, px: f32) -> vec3<f32> {
 }
 
 // One chimney's smoke over the cabin's own units: puffs leave the chimney
-// top at `base`, rise slowly, swell, thin out and drift with the wind, each a
+// top at `base`, rise slowly, grow, thin out and drift with the wind, each a
 // sixth of a life behind the last. 0 (clear) to about 0.5.
 fn chimney_smoke(q: vec2<f32>, base: vec2<f32>, salt: f32) -> f32 {
     let d0 = q - base;
