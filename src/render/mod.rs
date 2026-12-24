@@ -102,6 +102,10 @@ struct Uniforms {
     /// The day's festival: the lights' palette, the window's motif, how many
     /// candles of it are lit, and 0.
     festival: [f32; 4],
+    /// What drifts by: (shape from 1, 0 for none; amount; rising; 0) and
+    /// (colour r, g, b; 1 for a mix of festive colours).
+    drift_a: [f32; 4],
+    drift_b: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
     bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
@@ -128,6 +132,7 @@ impl Uniforms {
         let satellite = p.satellite.filter(|s| real && s.glow > 0.0);
         let milky = p.milky_way.filter(|m| real && m.strength > 0.0);
         let loon = p.loon.filter(|_| real && p.horizon == Horizon::Lake);
+        let drift = p.festival.drift.filter(|d| real && d.amount > 0.0);
         Uniforms {
             palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
             res: [res.0 as f32, res.1 as f32],
@@ -204,6 +209,11 @@ impl Uniforms {
             planet_c: satellite.map_or([0.0; 4], |s| [s.place[0], s.place[1], s.glow, SATELLITE_KIND]),
             milky_a: milky.map_or([0.0; 4], |m| [m.dir[0], m.dir[1], m.offset, m.strength]),
             milky_b: milky.map_or([0.0; 4], |m| [m.core, 0.0, 0.0, 0.0]),
+            drift_a: drift.map_or([0.0; 4], |d| [d.shape.id(), d.amount, f32::from(d.rising), 0.0]),
+            drift_b: drift.map_or([0.0; 4], |d| {
+                let c = d.colour.unwrap_or([1.0; 3]);
+                [c[0], c[1], c[2], f32::from(d.colour.is_none())]
+            }),
             festival: if real {
                 [p.festival.palette.id(), p.festival.motif.id(), f32::from(p.festival.count), 0.0]
             } else {
@@ -257,6 +267,7 @@ pub struct Renderer {
     burst_pipeline: wgpu::RenderPipeline,
     /// Draws the falling snow in front of everything.
     flake_pipeline: wgpu::RenderPipeline,
+    drift_pipeline: wgpu::RenderPipeline,
     /// Draws the fireflies over the land.
     firefly_pipeline: wgpu::RenderPipeline,
     /// Draw Halloween's pumpkins and bats over the picture.
@@ -529,6 +540,17 @@ impl Renderer {
             Some(screen),
             "flake pipeline",
         );
+        let drift_entry = if srgb { "fs_drift_srgb" } else { "fs_drift" };
+        let drift_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_drift",
+            drift_entry,
+            target_format,
+            Some(screen),
+            "drift pipeline",
+        );
         let firefly_pipeline = fullscreen_pipeline(
             device,
             &module,
@@ -587,6 +609,7 @@ impl Renderer {
             milky_pipeline,
             burst_pipeline,
             flake_pipeline,
+            drift_pipeline,
             firefly_pipeline,
             pumpkin_pipeline,
             bat_pipeline,
@@ -746,6 +769,10 @@ impl Renderer {
                 pass.set_pipeline(&self.flake_pipeline);
                 pass.draw(0..6 * crowd(FLAKES, size), 0..1);
             }
+            if uniforms.drift_a[0] > 0.0 {
+                pass.set_pipeline(&self.drift_pipeline);
+                pass.draw(0..6 * crowd(DRIFTS, size), 0..1);
+            }
             if uniforms.halloween > 0.0 {
                 // Pumpkins sit by the cabin, so only when it is out.
                 if uniforms.window > 0.0 {
@@ -851,6 +878,8 @@ const FLAKES: f32 = 220.0;
 const PUMPKINS: u32 = 7;
 const BATS: u32 = 5;
 const FIREFLIES: f32 = 24.0;
+/// How many hearts, lanterns, leaves and the like drift by at most.
+const DRIFTS: f32 = 44.0;
 
 /// How many of `per_screen` small things a screen has: the same crowd for its
 /// shape, fewer on a small one.
@@ -922,9 +951,9 @@ mod tests {
     }
 
     #[test]
-    fn uniform_block_is_800_bytes() {
+    fn uniform_block_size_matches_the_shader() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 800);
+        assert_eq!(size, 848);
         assert_eq!(size % 16, 0);
     }
 }

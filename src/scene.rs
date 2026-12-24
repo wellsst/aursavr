@@ -325,7 +325,7 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     if today.snow > 0.0 {
         p.snowfall = snowfall(t);
     }
-    if today.snow > 0.0 || today.fireflies > 0.0 || today.halloween > 0.0 {
+    if today.snow > 0.0 || today.fireflies > 0.0 || today.halloween > 0.0 || today.festival.drift.is_some() {
         p.loop_clock = loop_clock(t);
     }
 }
@@ -751,7 +751,7 @@ mod tests {
         };
         assert_eq!(at(7, 10, Occasions::Auto, 150.0), (1.0, 0.25));
         assert_eq!(at(7, 10, Occasions::Off, 150.0), (0.0, 0.0));
-        assert_eq!(at(3, 15, Occasions::Auto, 150.0), (0.0, 0.0));
+        assert_eq!(at(5, 20, Occasions::Auto, 150.0), (0.0, 0.0));
     }
 
     #[test]
@@ -764,7 +764,7 @@ mod tests {
         };
         assert_eq!(at(10, 31, Occasions::Auto), (1.0, true, 0.25));
         assert_eq!(at(10, 31, Occasions::Off), (0.0, false, 0.0));
-        assert_eq!(at(10, 1, Occasions::Auto), (0.0, false, 0.0));
+        assert_eq!(at(9, 10, Occasions::Auto), (0.0, false, 0.0));
     }
 
     #[test]

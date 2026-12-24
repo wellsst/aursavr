@@ -1166,6 +1166,63 @@ fn the_menorah_gains_a_flame_each_night() {
     assert!(one < four && four < eight, "flames: {one}, {four}, {eight}");
 }
 
+// ---- festivals: things drifting through the sky ---------------------------
+
+use aursavr::festivals::{Drift, DriftShape};
+use aursavr::scene::Realism;
+
+const SHAPES: [(DriftShape, bool); 8] = [
+    (DriftShape::Heart, true),
+    (DriftShape::Shamrock, false),
+    (DriftShape::Petal, false),
+    (DriftShape::Leaf, false),
+    (DriftShape::Maple, false),
+    (DriftShape::Lantern, true),
+    (DriftShape::Confetti, false),
+    (DriftShape::Ember, true),
+];
+
+fn drifting(hz: Horizon, shape: DriftShape, rising: bool, amount: f32, time: f32) -> SceneParams {
+    SceneParams {
+        loop_clock: 0.37,
+        time,
+        festival: Look {
+            drift: Some(Drift { shape, amount, colour: Some([1.0, 0.6, 0.4]), rising }),
+            ..Look::NONE
+        },
+        ..realistic(hz)
+    }
+}
+
+#[test]
+fn every_drifting_shape_shows_and_more_of_them_show_more() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1920u32, 1080u32);
+    let mut shot = |p: SceneParams| scene(&gpu, &mut renderer, &p, size);
+    let none = shot(SceneParams { loop_clock: 0.37, ..realistic(Horizon::Pines) });
+    for (shape, rising) in SHAPES {
+        let few = changed_pixels(&none, &shot(drifting(Horizon::Pines, shape, rising, 0.3, 12.5)));
+        let many = changed_pixels(&none, &shot(drifting(Horizon::Pines, shape, rising, 1.0, 12.5)));
+        assert!(many >= 40, "{shape:?}: only {many} pixels at full amount");
+        assert!(few < many, "{shape:?}: {few} at 0.3 against {many} at full");
+    }
+}
+
+#[test]
+fn drifting_shapes_move_over_time_and_efficient_draws_none() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let mut shot = |p: SceneParams| scene(&gpu, &mut renderer, &p, size);
+    let now = drifting(Horizon::Pines, DriftShape::Lantern, true, 1.0, 12.5);
+    let (a, b) = (shot(now), shot(SceneParams { loop_clock: 0.372, ..now }));
+    assert!(changed_pixels(&a, &b) >= 40, "the lanterns stood still");
+    let efficient = SceneParams { realism: Realism::Efficient, ..now };
+    let plain = SceneParams { realism: Realism::Efficient, loop_clock: 0.37, ..realistic(Horizon::Pines) };
+    assert!(shot(efficient) == shot(plain), "Efficient drew drifting shapes");
+}
+
 // ---- the Star of Bethlehem ---------------------------------------------
 
 #[test]

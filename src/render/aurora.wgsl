@@ -80,6 +80,8 @@ struct Uniforms {
     milky_a: vec4<f32>,       // the Milky Way: direction x and y, offset, strength (0 for none)
     milky_b: vec4<f32>,       // where along it is brightest, then zeros
     festival: vec4<f32>,      // the lights' palette, the window's motif, how many candles are lit, 0
+    drift_a: vec4<f32>,       // what drifts by: shape (1 to 8; 0 for none), amount, rising, 0
+    drift_b: vec4<f32>,       // its colour, then 1 for a mix of festive colours
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -3450,6 +3452,166 @@ fn fs_firefly(in: FireflyOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_firefly_srgb(in: FireflyOut) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(firefly_pixel(in), vec3<f32>(2.2)), 1.0);
+}
+
+// ---- things drifting by --------------------------------------------------
+//
+// Hearts, lanterns, petals, leaves, shamrocks, maple leaves, confetti and
+// embers, drifting up or down through the whole picture as light. Shape
+// (u.drift_a.x): 1 heart, 2 shamrock, 3 petal, 4 leaf, 5 maple, 6 lantern,
+// 7 confetti, 8 ember.
+
+struct DriftOut {
+    @builtin(position) pos: vec4<f32>,
+    // Where the pixel is from the middle, in radii.
+    @location(0) at: vec2<f32>,
+    // How brightly it shows, its shape, its turn (radians), and its radius
+    // in target pixels.
+    @location(1) @interpolate(flat) look: vec4<f32>,
+    @location(2) @interpolate(flat) colour: vec3<f32>,
+    // How far along its journey it is, 0..1.
+    @location(3) @interpolate(flat) along: f32,
+};
+
+fn drift_hash(n: i32, salt: i32) -> f32 {
+    return hash2(vec2<i32>(n, salt), 6301u);
+}
+
+@vertex
+fn vs_drift(@builtin(vertex_index) i: u32) -> DriftOut {
+    let n = i32(i / 6u);
+    let aspect = u.res.x / u.res.y;
+    let shape = u32(u.drift_a.x + 0.5);
+    let rising = u.drift_a.z > 0.5;
+    let size = drift_hash(n, 0);
+    // How many times it crosses the screen in one turn of the 600-second
+    // clock, and how big it is, by shape.
+    var crossings = 16.0;
+    var radius_h = 0.01;
+    switch (shape) {
+        case 1u: { crossings = 18.0; radius_h = 0.011; }
+        case 2u: { crossings = 15.0; radius_h = 0.009; }
+        case 3u: { crossings = 14.0; radius_h = 0.0065; }
+        case 4u: { crossings = 13.0; radius_h = 0.010; }
+        case 5u: { crossings = 13.0; radius_h = 0.011; }
+        case 6u: { crossings = 8.0; radius_h = 0.011; }
+        case 7u: { crossings = 24.0; radius_h = 0.007; }
+        default: { crossings = 28.0; radius_h = 0.0045; }
+    }
+    let cycles = floor(crossings * (0.75 + 0.5 * size));
+    let along = fract(drift_hash(n, 1) + fract(u.loop_clock * cycles));
+    let sways = floor(70.0 + 50.0 * drift_hash(n, 2));
+    let sway = 0.012 * sin(6.2831853 * (drift_hash(n, 3) + fract(u.loop_clock * sways)));
+    // Leaves and petals are blown a little to one side as they fall.
+    let wind = select(-1.0, 1.0, (u.seed & 1u) == 0u) * 0.14;
+    let falls = shape == 3u || shape == 4u || shape == 5u || shape == 7u;
+    let lean = select(0.0, wind * (along - 0.5), falls);
+    let x = (drift_hash(n, 4) - 0.5) * aspect + sway + lean;
+    let y = select(1.03 - 1.06 * along, -0.03 + 1.06 * along, rising);
+    let spins = floor(20.0 + 40.0 * drift_hash(n, 5));
+    let turn = select(0.35 * sin(6.2831853 * (drift_hash(n, 6) + fract(u.loop_clock * sways))),
+        6.2831853 * (drift_hash(n, 6) + fract(u.loop_clock * spins)), shape >= 3u && shape != 6u);
+    let radius = max(1.5, radius_h * (0.7 + 0.6 * size) / u.target_px);
+    // They join one by one as the festival builds.
+    let due = 0.9 * drift_hash(n, 7);
+    let shows = smoothstep(due, due + 0.1, u.drift_a.y);
+    var colour = u.drift_b.xyz;
+    if (u.drift_b.w > 0.5) {
+        colour = select(vec3<f32>(1.0, 0.8, 0.4), festival_bulb(drift_hash(n, 8)), u.festival.x > 0.5);
+    }
+
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+    var out: DriftOut;
+    // (One that does not show gets no pixels at all.)
+    out.at = corner * select(0.0, 1.7, shows > 0.0);
+    out.look = vec4<f32>(shows, f32(shape), turn, radius);
+    out.colour = colour;
+    out.along = along;
+    let p = vec2<f32>(x, y) + out.at * radius * u.target_px;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// How far `p` (in radii) is outside the shape, and how strong a light it is.
+fn drift_shape(shape: u32, p: vec2<f32>) -> vec2<f32> {
+    switch (shape) {
+        case 1u: {   // heart
+            return vec2<f32>(sd_heart(vec2<f32>(p.x * 0.78, (p.y + 0.78) * 0.62)) * 1.3, 0.9);
+        }
+        case 2u: {   // shamrock
+            let d = min(min(length(p - vec2<f32>(0.0, 0.4)) - 0.34, length(p - vec2<f32>(-0.36, -0.02)) - 0.34),
+                min(length(p - vec2<f32>(0.36, -0.02)) - 0.34, sd_capsule(p, vec2<f32>(0.0, -0.1), vec2<f32>(0.14, -0.88), 0.07)));
+            return vec2<f32>(d, 0.75);
+        }
+        case 3u: {   // petal
+            return vec2<f32>((length(p / vec2<f32>(0.55, 1.0)) - 1.0) * 0.5, 0.7);
+        }
+        case 4u: {   // leaf
+            let w = 0.5 * (1.0 - p.y * p.y);
+            return vec2<f32>(min(max(abs(p.x) - w, abs(p.y) - 1.0), sd_capsule(p, vec2<f32>(0.0, -0.9), vec2<f32>(0.0, -1.3), 0.06)), 0.7);
+        }
+        case 5u: {   // maple leaf
+            let a = atan2(p.x, p.y);
+            let leaf = length(p - vec2<f32>(0.0, 0.1)) - 0.82 * (0.5 + 0.5 * abs(cos(2.5 * a)));
+            return vec2<f32>(min(leaf, sd_capsule(p, vec2<f32>(0.0, -0.3), vec2<f32>(0.0, -0.9), 0.06)), 0.75);
+        }
+        case 6u: {   // lantern
+            let body = (length((p - vec2<f32>(0.0, 0.05)) / vec2<f32>(0.62, 0.8)) - 1.0) * 0.55;
+            return vec2<f32>(body, 1.3);
+        }
+        case 7u: {   // a bit of confetti, fluttering
+            let flip = max(0.12, abs(cos(p.x * 0.0 + 1.0)));
+            return vec2<f32>(max(abs(p.x) - 0.5 * flip, abs(p.y) - 0.9), 0.9);
+        }
+        default: {   // an ember
+            return vec2<f32>(length(p) - 0.6, 1.2);
+        }
+    }
+}
+
+fn drift_pixel(in: DriftOut) -> vec3<f32> {
+    let shows = in.look.x;
+    if (shows <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let shape = u32(in.look.y + 0.5);
+    let s = sin(in.look.z);
+    let c = cos(in.look.z);
+    var p = vec2<f32>(c * in.at.x - s * in.at.y, s * in.at.x + c * in.at.y);
+    // Confetti flutters: its width swings between thin and full.
+    if (shape == 7u) {
+        p.x = p.x / max(0.18, abs(cos(in.look.z * 0.5)));
+    }
+    let aa = 1.0 / in.look.w;
+    let sd = drift_shape(shape, p);
+    let body = 1.0 - smoothstep(-aa, aa, sd.x);
+    var light = in.colour * (body * sd.y);
+    let r2 = dot(in.at, in.at);
+    if (shape == 6u) {
+        // A paper lantern glows: a warm halo round it, and a flicker.
+        let flick = 0.88 + 0.12 * sin(u.time * 3.1 + in.look.z * 7.0);
+        // (Brighter and warmer in the middle, where the flame is.)
+        light = (light * (0.7 + 0.5 * exp(-r2 * 2.0)) * mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.85, 0.5), body * exp(-r2 * 2.5))
+            + in.colour * (0.4 * exp(-r2 * 1.6))) * flick;
+    } else if (shape == 8u) {
+        // An ember cools as it rises, and glitters.
+        let flick = 0.7 + 0.3 * sin(u.time * 11.0 + in.look.z * 13.0);
+        light = (light + in.colour * (0.5 * exp(-r2 * 2.5))) * flick * (1.0 - 0.6 * in.along);
+    } else {
+        light = light + in.colour * (0.12 * exp(-r2 * 3.0));
+    }
+    return light * (shows * 0.8);
+}
+
+@fragment
+fn fs_drift(in: DriftOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(drift_pixel(in), 1.0);
+}
+
+@fragment
+fn fs_drift_srgb(in: DriftOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(drift_pixel(in), vec3<f32>(2.2)), 1.0);
 }
 
 // ---- halloween -----------------------------------------------------------

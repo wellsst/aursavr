@@ -107,6 +107,13 @@ pub enum FireworkPalette {
     RedGold,
 }
 
+impl DriftShape {
+    /// Its number in the shader, from 1 (0 is "nothing").
+    pub fn id(self) -> f32 {
+        1.0 + self as u8 as f32
+    }
+}
+
 impl FireworkPalette {
     /// The colours a burst picks from, linear.
     pub fn colours(self) -> &'static [[f32; 3]] {
