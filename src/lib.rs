@@ -21,6 +21,7 @@ pub mod satellite;
 pub mod saver;
 pub mod scene;
 pub mod snow;
+pub mod surprise;
 pub mod settings;
 pub mod tryout;
 pub mod warm;

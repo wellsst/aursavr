@@ -81,6 +81,7 @@ struct Uniforms {
     milky_b: vec4<f32>,       // where along it is brightest, then zeros
     festival: vec4<f32>,      // the lights' palette, the window's motif, how many candles are lit, 0
     moon_look: vec4<f32>,     // the moon's tint (r, g, b), and the strength of a halo ring round it
+    ufo: vec4<f32>,           // a flying saucer: place (x, y), how much it shows, 0
     drift_a: vec4<f32>,       // what drifts by: shape (1 to 8; 0 for none), amount, rising, 0
     drift_b: vec4<f32>,       // its colour, then 1 for a mix of festive colours
     bursts: array<BurstData, 3>,
@@ -3576,6 +3577,76 @@ fn drift_shape(shape: u32, p: vec2<f32>) -> vec2<f32> {
             return vec2<f32>(length(p) - 0.6, 1.2);
         }
     }
+}
+
+// ---- a flying saucer -----------------------------------------------------
+//
+// On the odd surprising day, a saucer hangs in the upper sky and darts about.
+// It is one small quad of its own, at u.ufo.xy (x as a fraction of the
+// width from the centre, y in screen heights up) and as bright as u.ufo.z.
+
+struct UfoOut {
+    @builtin(position) pos: vec4<f32>,
+    // Where the pixel is from the middle, in radii.
+    @location(0) at: vec2<f32>,
+    // Its radius in target pixels.
+    @location(1) @interpolate(flat) radius: f32,
+};
+
+@vertex
+fn vs_ufo(@builtin(vertex_index) i: u32) -> UfoOut {
+    let aspect = u.res.x / u.res.y;
+    let radius = 0.016 / u.target_px;
+    let k = band_corner(i % 6u);
+    let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+    var out: UfoOut;
+    out.at = corner * select(0.0, 1.7, u.ufo.z > 0.0);
+    out.radius = radius;
+    let p = vec2<f32>(u.ufo.x * aspect, u.ufo.y) + out.at * radius * u.target_px;
+    out.pos = vec4<f32>(p.x / aspect * 2.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+// One of the saucer's rim lights at `x` along its hull, the `i`th of a ring
+// that chases round.
+fn ufo_lamp(p: vec2<f32>, x: f32, i: f32) -> vec3<f32> {
+    let d = p - vec2<f32>(x, -0.06 - 0.06 * (1.0 - x * x));
+    let pulse = 0.35 + 0.65 * max(0.0, sin(u.time * 7.0 - i * 1.25));
+    let hue = vec3<f32>(1.0, 0.85, 0.35) * (1.0 - fract(i * 0.5)) + vec3<f32>(0.4, 1.0, 0.7) * fract(i * 0.5);
+    return hue * (pulse * 1.5 * exp(-dot(d, d) / 0.004));
+}
+
+// The saucer: a flat hull with a glass dome, a chase of lights round its
+// rim, and a faint glow. `p` is in radii (the hull is 1 wide, 0.32 high).
+fn ufo_pixel(p: vec2<f32>, shows: f32, radius: f32) -> vec3<f32> {
+    let aa = 1.0 / radius;
+    let hull = (length(p / vec2<f32>(1.0, 0.3)) - 1.0) * 0.3;
+    let dome = (length((p - vec2<f32>(0.0, 0.14)) / vec2<f32>(0.44, 0.42)) - 1.0) * 0.42;
+    let body = 1.0 - smoothstep(-aa, aa, hull);
+    let glass = 1.0 - smoothstep(-aa, aa, dome);
+    // The metal catches light on top; the glass is a pale green.
+    var light = vec3<f32>(0.5, 0.58, 0.62) * (body * (0.35 + 0.5 * clamp(p.y * 4.0 + 0.5, 0.0, 1.0)));
+    light = mix(light, vec3<f32>(0.4, 0.8, 0.65) * (0.5 + 0.5 * clamp(p.y * 2.0, 0.0, 1.0)), glass * 0.85);
+    light += ufo_lamp(p, -0.78, 0.0) + ufo_lamp(p, -0.39, 1.0) + ufo_lamp(p, 0.0, 2.0)
+        + ufo_lamp(p, 0.39, 3.0) + ufo_lamp(p, 0.78, 4.0);
+    // A soft glow, stronger below.
+    let r2 = dot(p / vec2<f32>(1.5, 1.0), p / vec2<f32>(1.5, 1.0));
+    light += vec3<f32>(0.25, 0.8, 0.55) * (0.22 * exp(-r2 * 1.8)) * (1.0 + 0.5 * clamp(-p.y * 2.0, 0.0, 1.0));
+    return light * (shows * 0.85);
+}
+
+fn ufo_light(in: UfoOut) -> vec3<f32> {
+    return ufo_pixel(in.at, u.ufo.z, in.radius);
+}
+
+@fragment
+fn fs_ufo(in: UfoOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(ufo_light(in), 1.0);
+}
+
+@fragment
+fn fs_ufo_srgb(in: UfoOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(ufo_light(in), vec3<f32>(2.2)), 1.0);
 }
 
 fn drift_pixel(in: DriftOut) -> vec3<f32> {

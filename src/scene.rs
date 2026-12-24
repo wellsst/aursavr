@@ -189,6 +189,8 @@ pub struct SceneParams {
     pub loop_clock: f32,
     /// How the moon looks beyond its phase (see [`add_moon_look`]).
     pub moon_look: crate::moon::MoonLook,
+    /// A flying saucer, on the odd surprising day (see [`crate::surprise`]).
+    pub ufo: Option<crate::surprise::Ufo>,
     /// The moon, if one shows (see [`add_moon`]).
     pub moon: Option<Moon>,
     /// The flock of geese crossing the sky, if there is one (see
@@ -296,6 +298,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         loop_clock: 0.0,
         moon: None,
         moon_look: crate::moon::MoonLook::PLAIN,
+        ufo: None,
         flock: None,
         visitor: None,
         loon: None,
@@ -325,6 +328,28 @@ pub fn decorate(p: &mut SceneParams, occasions: Occasions, date: Option<Date>, t
     p.snow = today.snow;
     p.fireflies = today.fireflies;
     p.halloween = today.halloween;
+    // On a day with nothing going on, now and then something odd.
+    let quiet = today.window == 0.0
+        && today.lights == 0.0
+        && today.village == 0.0
+        && today.snow == 0.0
+        && today.halloween == 0.0
+        && today.festival == crate::festivals::Look::NONE;
+    if crate::surprise::open_to_surprises(date, quiet) {
+        let odd = crate::surprise::surprise(date, t, p.seed);
+        p.meteor = odd.meteor.or(p.meteor);
+        p.satellite = odd.plane;
+        p.ufo = odd.ufo;
+        p.moon_look.ring = odd.ring;
+        if odd.lanterns > 0.0 && p.festival.drift.is_none() {
+            p.festival.drift = Some(crate::festivals::Drift {
+                shape: crate::festivals::DriftShape::Lantern,
+                amount: odd.lanterns,
+                colour: Some([1.0, 0.62, 0.3]),
+                rising: true,
+            });
+        }
+    }
     if today.snow > 0.0 {
         p.snowfall = snowfall(t);
     }
@@ -346,8 +371,10 @@ pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
 /// Give the moon the look the day calls for (red in an eclipse, golden at the
 /// harvest, and so on). It goes with the moon setting, not the occasions one.
 pub fn add_moon_look(p: &mut SceneParams, on: bool, date: Option<Date>) {
+    // (A surprise may have put a ring round it: see `decorate`.)
+    let ring = p.moon_look.ring;
     p.moon_look = match (on, date, p.realism) {
-        (true, Some(date), Realism::Realistic) => crate::moon::look(date),
+        (true, Some(date), Realism::Realistic) => crate::moon::MoonLook { ring, ..crate::moon::look(date) },
         _ => crate::moon::MoonLook::PLAIN,
     };
 }
@@ -370,8 +397,9 @@ const SATELLITES_PER_HOUR: f32 = 4.0;
 /// then; see [`satellite`]). Only the Realistic look draws it, and it is no
 /// occasion.
 pub fn add_satellites(p: &mut SceneParams, on: bool, t: f32) {
+    // (An aeroplane, if a surprise sent one, has the point to itself.)
     p.satellite = match (on, p.realism) {
-        (true, Realism::Realistic) => satellite(t, SATELLITES_PER_HOUR, p.seed),
+        (true, Realism::Realistic) => p.satellite.or_else(|| satellite(t, SATELLITES_PER_HOUR, p.seed)),
         _ => None,
     };
 }
@@ -777,6 +805,60 @@ mod tests {
         assert_eq!(at(10, 31, Occasions::Auto), (1.0, true, 0.25));
         assert_eq!(at(10, 31, Occasions::Off), (0.0, false, 0.0));
         assert_eq!(at(9, 10, Occasions::Auto), (0.0, false, 0.0));
+    }
+
+    #[test]
+    fn decorate_lets_the_odd_surprise_through_on_a_quiet_day_only() {
+        // Sweep a quiet September and some seconds of each day for what
+        // `decorate` lets through, and check the plumbing it promises.
+        let (mut plane, mut kept, mut ufo, mut ring, mut lanterns) = (0, 0, 0, 0, 0);
+        for day in 1..=30u8 {
+            // (A day with an occasion in it has no surprises: leave those out.)
+            let today = occasion(Date::md(9, day).in_year(2027));
+            if today.window > 0.0 || today.festival != crate::festivals::Look::NONE {
+                continue;
+            }
+            for step in 0..96 {
+                let t = step as f32 * 90.0;
+                let mut p = scene_params(&cfg(), t, 3);
+                p.realism = Realism::Realistic;
+                decorate(&mut p, Occasions::Auto, Some(Date::md(9, day).in_year(2027)), t);
+                add_satellites(&mut p, true, t);
+                add_moon(&mut p, true, Some(0.5));
+                add_moon_look(&mut p, true, Some(Date::md(9, day).in_year(2027)));
+                // An aeroplane that a surprise sent has the point to itself.
+                let sent = crate::surprise::surprise(Date::md(9, day).in_year(2027), t, 3).plane;
+                if sent.is_some() {
+                    plane += 1;
+                    kept += usize::from(p.satellite == sent);
+                }
+                ufo += usize::from(p.ufo.is_some());
+                ring += usize::from(p.moon_look.ring > 0.0);
+                // With the occasions off, or in Efficient, nothing odd.
+                let mut off = scene_params(&cfg(), t, 3);
+                off.realism = Realism::Realistic;
+                decorate(&mut off, Occasions::Off, Some(Date::md(9, day).in_year(2027)), t);
+                assert!(off.ufo.is_none() && off.festival.drift.is_none() && off.moon_look.ring == 0.0);
+            }
+        }
+        // Lanterns stay up all day, so a sample a day finds them.
+        for n in 0..300 {
+            let date = crate::festivals::from_days(crate::festivals::days(2027, 1, 1) + n);
+            let mut p = scene_params(&cfg(), 100.0, 3);
+            p.realism = Realism::Realistic;
+            decorate(&mut p, Occasions::Auto, Some(date), 100.0);
+            let today = occasion(date);
+            if today.window == 0.0 && today.festival == crate::festivals::Look::NONE {
+                lanterns += usize::from(p.festival.drift.is_some());
+            }
+        }
+        assert!(plane > 0 && kept == plane && ufo > 0 && ring > 0 && lanterns > 0,
+            "planes {plane}, kept {kept}, ufo {ufo}, ring {ring}, lanterns {lanterns}");
+        // A day with a festival is left to it.
+        let mut p = scene_params(&cfg(), 100.0, 3);
+        p.realism = Realism::Realistic;
+        decorate(&mut p, Occasions::Auto, Some(Date::md(12, 25).in_year(2027)), 100.0);
+        assert!(p.ufo.is_none() && p.moon_look.ring == 0.0);
     }
 
     #[test]

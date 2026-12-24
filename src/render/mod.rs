@@ -104,6 +104,8 @@ struct Uniforms {
     festival: [f32; 4],
     /// The moon's tint (r, g, b) and the strength of a halo ring round it.
     moon_look: [f32; 4],
+    /// A flying saucer: its place (x, y), how much it shows, 0.
+    ufo: [f32; 4],
     /// What drifts by: (shape from 1, 0 for none; amount; rising; 0) and
     /// (colour r, g, b; 1 for a mix of festive colours).
     drift_a: [f32; 4],
@@ -135,6 +137,7 @@ impl Uniforms {
         let milky = p.milky_way.filter(|m| real && m.strength > 0.0);
         let loon = p.loon.filter(|_| real && p.horizon == Horizon::Lake);
         let drift = p.festival.drift.filter(|d| real && d.amount > 0.0);
+        let ufo = p.ufo.filter(|_| real);
         Uniforms {
             palette: [rgb(p.palette[0]), rgb(p.palette[1]), rgb(p.palette[2])],
             res: [res.0 as f32, res.1 as f32],
@@ -212,6 +215,7 @@ impl Uniforms {
             planet_c: satellite.map_or([0.0; 4], |s| [s.place[0], s.place[1], s.glow, SATELLITE_KIND]),
             milky_a: milky.map_or([0.0; 4], |m| [m.dir[0], m.dir[1], m.offset, m.strength]),
             milky_b: milky.map_or([0.0; 4], |m| [m.core, 0.0, 0.0, 0.0]),
+            ufo: ufo.map_or([0.0; 4], |u| [u.place[0], u.place[1], u.glow, 0.0]),
             drift_a: drift.map_or([0.0; 4], |d| [d.shape.id(), d.amount, f32::from(d.rising), 0.0]),
             drift_b: drift.map_or([0.0; 4], |d| {
                 let c = d.colour.unwrap_or([1.0; 3]);
@@ -271,6 +275,7 @@ pub struct Renderer {
     /// Draws the falling snow in front of everything.
     flake_pipeline: wgpu::RenderPipeline,
     drift_pipeline: wgpu::RenderPipeline,
+    ufo_pipeline: wgpu::RenderPipeline,
     /// Draws the fireflies over the land.
     firefly_pipeline: wgpu::RenderPipeline,
     /// Draw Halloween's pumpkins and bats over the picture.
@@ -554,6 +559,17 @@ impl Renderer {
             Some(screen),
             "drift pipeline",
         );
+        let ufo_entry = if srgb { "fs_ufo_srgb" } else { "fs_ufo" };
+        let ufo_pipeline = fullscreen_pipeline(
+            device,
+            &module,
+            &blit_layout,
+            "vs_ufo",
+            ufo_entry,
+            target_format,
+            Some(screen),
+            "ufo pipeline",
+        );
         let firefly_pipeline = fullscreen_pipeline(
             device,
             &module,
@@ -613,6 +629,7 @@ impl Renderer {
             burst_pipeline,
             flake_pipeline,
             drift_pipeline,
+            ufo_pipeline,
             firefly_pipeline,
             pumpkin_pipeline,
             bat_pipeline,
@@ -771,6 +788,10 @@ impl Renderer {
             if uniforms.snowfall > 0.0 {
                 pass.set_pipeline(&self.flake_pipeline);
                 pass.draw(0..6 * crowd(FLAKES, size), 0..1);
+            }
+            if uniforms.ufo[2] > 0.0 {
+                pass.set_pipeline(&self.ufo_pipeline);
+                pass.draw(0..6, 0..1);
             }
             if uniforms.drift_a[0] > 0.0 {
                 pass.set_pipeline(&self.drift_pipeline);
@@ -956,7 +977,7 @@ mod tests {
     #[test]
     fn uniform_block_size_matches_the_shader() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 864);
+        assert_eq!(size, 880);
         assert_eq!(size % 16, 0);
     }
 }

@@ -45,6 +45,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         loop_clock: 0.0,
         moon: None,
         moon_look: aursavr::moon::MoonLook::PLAIN,
+        ufo: None,
         flock: None,
         visitor: None,
         loon: None,
@@ -1222,6 +1223,29 @@ fn drifting_shapes_move_over_time_and_efficient_draws_none() {
     let efficient = SceneParams { realism: Realism::Efficient, ..now };
     let plain = SceneParams { realism: Realism::Efficient, loop_clock: 0.37, ..realistic(Horizon::Pines) };
     assert!(shot(efficient) == shot(plain), "Efficient drew drifting shapes");
+}
+
+// ---- a flying saucer -------------------------------------------------------
+
+#[test]
+fn a_flying_saucer_shows_only_while_it_is_there_and_not_in_efficient() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1920u32, 1080u32);
+    let mut shot = |p: SceneParams| scene(&gpu, &mut renderer, &p, size);
+    let base = SceneParams { loop_clock: 0.37, ..realistic(Horizon::Pines) };
+    let none = shot(base);
+    let at = |glow: f32| SceneParams {
+        ufo: Some(aursavr::surprise::Ufo { place: [0.1, 0.65], glow }),
+        ..base
+    };
+    let seen = changed_pixels(&none, &shot(at(1.0)));
+    let half = changed_pixels(&none, &shot(at(0.4)));
+    assert!(seen >= 300, "a saucer of only {seen} pixels");
+    assert!(half > 0 && changed_pixels(&none, &shot(at(0.0))) == 0, "it did not fade");
+    let efficient = SceneParams { realism: Realism::Efficient, ..at(1.0) };
+    let plain = SceneParams { realism: Realism::Efficient, ..base };
+    assert!(shot(efficient) == shot(plain), "Efficient drew a saucer");
 }
 
 // ---- the moon's looks ----------------------------------------------------

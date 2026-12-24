@@ -255,6 +255,7 @@ mod tests {
             loop_clock: 0.0,
             moon: None,
             moon_look: crate::moon::MoonLook::PLAIN,
+            ufo: None,
             flock: None,
             visitor: None,
             loon: None,
