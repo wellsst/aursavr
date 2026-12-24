@@ -3088,10 +3088,51 @@ fn fox_sd(q: vec2<f32>, stride: f32) -> f32 {
     return d;
 }
 
+// A rabbit mid-hop: `hop` is the stride 0..1, and it is in the air for the
+// first half of it.
+fn rabbit_sd(q0: vec2<f32>, hop: f32) -> f32 {
+    let air = max(sin(6.2831853 * hop), 0.0);
+    // Up and a little forward at the top, the body stretched as it flies.
+    let q = q0 - vec2<f32>(0.0, 0.22 * air);
+    var d = sd_ellipse(q, vec2<f32>(0.0, 0.30), vec2<f32>(0.27 + 0.06 * air, 0.17));
+    d = min(d, sd_ellipse(q, vec2<f32>(-0.12, 0.28), vec2<f32>(0.19, 0.21)));
+    d = min(d, sd_ellipse(q, vec2<f32>(0.30, 0.43), vec2<f32>(0.115, 0.095)));
+    // Ears, held up and a little back.
+    d = min(d, sd_capsule(q, vec2<f32>(0.28, 0.50), vec2<f32>(0.21, 0.88), 0.032));
+    d = min(d, sd_capsule(q, vec2<f32>(0.34, 0.50), vec2<f32>(0.36, 0.86), 0.030));
+    // The scut, and the legs: the hind foot reaches back, the forefoot forward.
+    d = min(d, length(q - vec2<f32>(-0.31, 0.36)) - 0.07);
+    d = min(d, sd_capsule(q, vec2<f32>(-0.10, 0.12), vec2<f32>(-0.28 + 0.2 * air, 0.02), 0.045));
+    d = min(d, sd_capsule(q, vec2<f32>(0.20, 0.20), vec2<f32>(0.30 + 0.06 * air, 0.0), 0.03));
+    return d;
+}
+
+fn turkey_sd(q: vec2<f32>, stride: f32) -> f32 {
+    var d = sd_ellipse(q, vec2<f32>(0.0, 0.46), vec2<f32>(0.28, 0.2));
+    // The fan: a half disc of tail feathers standing up behind.
+    let f = q - vec2<f32>(-0.20, 0.58);
+    let fan = max(length(f) - 0.40, -f.y * 0.9 - 0.0) ;
+    d = min(d, fan);
+    d = min(d, sd_capsule(q, vec2<f32>(0.20, 0.55), vec2<f32>(0.34, 0.84), 0.05));
+    d = min(d, length(q - vec2<f32>(0.36, 0.88)) - 0.075);
+    d = min(d, sd_capsule(q, vec2<f32>(0.42, 0.87), vec2<f32>(0.50, 0.85), 0.018));
+    d = min(d, leg(q, -0.04, 0.34, 0.0, stride, 0.08, 0.022));
+    d = min(d, leg(q, 0.08, 0.34, 0.5, stride, 0.08, 0.022));
+    return d;
+}
+
 fn visitor_pixel(in: VisitorOut, srgb: bool) -> vec4<f32> {
     let px = in.look.x;
     let stride = in.look.y;
-    let d = select(fox_sd(in.at, stride), deer_sd(in.at, stride), u.visitor_place.x > 1.5);
+    let kind = u.visitor_place.x;
+    var d = fox_sd(in.at, stride);
+    if (kind > 3.5) {
+        d = turkey_sd(in.at, stride);
+    } else if (kind > 2.5) {
+        d = rabbit_sd(in.at, stride);
+    } else if (kind > 1.5) {
+        d = deer_sd(in.at, stride);
+    }
     // Not below the ground it stands on.
     let above = smoothstep(-0.8 * u.target_px, 0.8 * u.target_px,
         in.where_.y - near_ground(in.where_.x + in.offset));

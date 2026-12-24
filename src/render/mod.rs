@@ -81,7 +81,7 @@ struct Uniforms {
     /// owl, sleigh); count 0 when there is none.
     flock_place: [f32; 4],
     flock_more: [f32; 4],
-    /// The visitor's kind (0 none, 1 fox, 2 deer), x, heading and height,
+    /// The visitor's kind (0 none, 1 fox, 2 deer, 3 rabbit, 4 turkey), x, heading and height,
     /// then (stride, 0, 0, 0).
     visitor_place: [f32; 4],
     visitor_more: [f32; 4],
@@ -204,6 +204,8 @@ impl Uniforms {
                 let kind = match v.beast {
                     crate::wildlife::Beast::Fox => 1.0,
                     crate::wildlife::Beast::Deer => 2.0,
+                    crate::wildlife::Beast::Rabbit => 3.0,
+                    crate::wildlife::Beast::Turkey => 4.0,
                 };
                 [kind, v.x, v.dir, v.size]
             }),

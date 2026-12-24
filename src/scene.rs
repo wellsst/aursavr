@@ -429,7 +429,12 @@ pub fn add_wildlife(p: &mut SceneParams, on: bool, date: Option<Date>, t: f32) {
     // never in the same moment as geese.
     let geese = date.and_then(|date| flock(t, occasion(date).geese_per_hour, p.seed));
     p.flock = sleigh.or(geese).or_else(|| owl(t, OWLS_PER_HOUR, p.seed).map(Flock::from));
-    p.visitor = visitor(t, VISITORS_PER_HOUR, p.seed);
+    // A festival's guest (the Easter rabbit, the Thanksgiving turkey) has the
+    // ground first.
+    let guest = date
+        .and_then(|date| occasion(date).festival.guest)
+        .and_then(|g| crate::wildlife::guest(t, g.per_hour, p.seed, g.beast));
+    p.visitor = guest.or_else(|| visitor(t, VISITORS_PER_HOUR, p.seed));
     // A loon needs a lake, and the ice off it (so a date to say so).
     if let (Horizon::Lake, Some(date)) = (p.horizon, date) {
         p.loon = loon(t, occasion(date).loons_per_hour, p.seed);
@@ -859,6 +864,26 @@ mod tests {
         p.realism = Realism::Realistic;
         decorate(&mut p, Occasions::Auto, Some(Date::md(12, 25).in_year(2027)), 100.0);
         assert!(p.ufo.is_none() && p.moon_look.ring == 0.0);
+    }
+
+    #[test]
+    fn a_festivals_guest_calls_by_and_has_the_ground_first() {
+        use crate::wildlife::Beast;
+        let seen = |month, day| {
+            let date = Date::md(month, day).in_year(2027);
+            (0..2400)
+                .filter_map(|i| {
+                    let t = i as f32 * 6.0;
+                    let mut p = scene_params(&cfg(), t, 4);
+                    p.realism = Realism::Realistic;
+                    add_wildlife(&mut p, true, Some(date), t);
+                    p.visitor.map(|v| v.beast)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(seen(3, 27).contains(&Beast::Rabbit), "no Easter rabbit in four hours");
+        assert!(seen(11, 25).contains(&Beast::Turkey), "no Thanksgiving turkey in four hours");
+        assert!(!seen(8, 10).iter().any(|b| matches!(b, Beast::Rabbit | Beast::Turkey)));
     }
 
     #[test]

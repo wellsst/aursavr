@@ -173,12 +173,13 @@ fn main() {
     let forced_owl = std::env::var("AURSAVR_OWL").as_deref() == Ok("1");
     // AURSAVR_DEER=1 or AURSAVR_FOX=1 stands one on the near ground, at
     // AURSAVR_VISITOR_X (a fraction of the width from the middle, default -0.15).
-    let forced_beast = match (
-        std::env::var("AURSAVR_DEER").as_deref() == Ok("1"),
-        std::env::var("AURSAVR_FOX").as_deref() == Ok("1"),
-    ) {
-        (true, _) => Some(aursavr::wildlife::Beast::Deer),
-        (_, true) => Some(aursavr::wildlife::Beast::Fox),
+    // (AURSAVR_RABBIT=1 and AURSAVR_TURKEY=1 are the festivals' guests.)
+    let on = |name: &str| std::env::var(name).as_deref() == Ok("1");
+    let forced_beast = match (on("AURSAVR_DEER"), on("AURSAVR_FOX"), on("AURSAVR_RABBIT"), on("AURSAVR_TURKEY")) {
+        (true, ..) => Some(aursavr::wildlife::Beast::Deer),
+        (_, true, ..) => Some(aursavr::wildlife::Beast::Fox),
+        (_, _, true, _) => Some(aursavr::wildlife::Beast::Rabbit),
+        (_, _, _, true) => Some(aursavr::wildlife::Beast::Turkey),
         _ => None,
     };
     let visitor_x: f32 =
@@ -289,8 +290,14 @@ fn main() {
                 beast,
                 x: visitor_x,
                 dir: 1.0,
-                size: if beast == aursavr::wildlife::Beast::Deer { 0.05 } else { 0.024 },
-                gait: (time * 0.9).fract(),
+                size: match beast {
+                    aursavr::wildlife::Beast::Deer => 0.05,
+                    aursavr::wildlife::Beast::Turkey => 0.042,
+                    aursavr::wildlife::Beast::Rabbit => 0.03,
+                    aursavr::wildlife::Beast::Fox => 0.024,
+                },
+                // (A rabbit is shown mid-hop.)
+                gait: if beast == aursavr::wildlife::Beast::Rabbit { 0.25 } else { (time * 0.9).fract() },
             });
         }
         if forced_owl {

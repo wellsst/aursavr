@@ -50,6 +50,10 @@ pub struct Owl {
 pub enum Beast {
     Fox,
     Deer,
+    /// A festival's guest (see [`guest`]): Easter's rabbit and Thanksgiving's
+    /// turkey.
+    Rabbit,
+    Turkey,
 }
 
 /// A fox or a deer walking on the near ground, as it is at this moment.
@@ -257,6 +261,17 @@ const WALK_SLOT: f64 = 600.0;
 /// held upright (a deer is about 0.2 widths long on one 9:16).
 const WALK_REACH: f64 = 0.75;
 
+/// How long a beast takes to cross, its height (screen heights) and how many
+/// strides (or hops) it makes a second, from two hashes in 0..1.
+fn walk_of(beast: Beast, a: f64, b: f64) -> (f64, f64, f64) {
+    match beast {
+        Beast::Fox => (70.0 + 40.0 * a, 0.021 + 0.004 * b, 1.9),
+        Beast::Deer => (140.0 + 60.0 * a, 0.045 + 0.01 * b, 0.85),
+        Beast::Rabbit => (55.0 + 25.0 * a, 0.026 + 0.003 * b, 1.6),
+        Beast::Turkey => (100.0 + 40.0 * a, 0.040 + 0.004 * b, 0.9),
+    }
+}
+
 /// The fox or deer on the ground at wall-clock time `t` seconds, if any, with
 /// `per_hour` of them on average. A deer crosses in two to three minutes, a
 /// fox (smaller and quicker) in a little over a minute.
@@ -271,10 +286,7 @@ pub fn visitor(t: f32, per_hour: f32, seed: u32) -> Option<Visitor> {
         return None;
     }
     let beast = if unit(2) < 0.5 { Beast::Fox } else { Beast::Deer };
-    let (life, size, strides) = match beast {
-        Beast::Fox => (70.0 + 40.0 * unit(3), 0.021 + 0.004 * unit(4), 1.9),
-        Beast::Deer => (140.0 + 60.0 * unit(3), 0.045 + 0.01 * unit(4), 0.85),
-    };
+    let (life, size, strides) = walk_of(beast, unit(3), unit(4));
     let age = t - slot * WALK_SLOT - unit(5) * (WALK_SLOT - life);
     if !(0.0..life).contains(&age) {
         return None;
@@ -290,9 +302,50 @@ pub fn visitor(t: f32, per_hour: f32, seed: u32) -> Option<Visitor> {
     })
 }
 
+/// A guest of the day (a rabbit at Easter, a turkey at Thanksgiving) on the
+/// ground at wall-clock time `t` seconds, if any, with `per_hour` of them on
+/// average. It crosses like the other walkers, but hops or struts.
+pub fn guest(t: f32, per_hour: f32, seed: u32, beast: Beast) -> Option<Visitor> {
+    if !(per_hour > 0.0 && t.is_finite()) {
+        return None;
+    }
+    let t = f64::from(t).max(0.0);
+    let slot = (t / WALK_SLOT).floor();
+    let unit = |salt: u32| stretch_unit(seed, slot as u32, 0x2f0b_4a27 ^ salt);
+    if unit(1) >= (f64::from(per_hour) * WALK_SLOT / 3600.0).min(1.0) {
+        return None;
+    }
+    let (life, size, strides) = walk_of(beast, unit(3), unit(4));
+    let age = t - slot * WALK_SLOT - unit(5) * (WALK_SLOT - life);
+    if !(0.0..life).contains(&age) {
+        return None;
+    }
+    let dir = if unit(6) < 0.5 { -1.0 } else { 1.0 };
+    let across = (2.0 * WALK_REACH * age / life - WALK_REACH) as f32;
+    Some(Visitor { beast, x: dir * across, dir, size: size as f32, gait: (age * strides).fract() as f32 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_is_the_beast_asked_for_and_walks_the_whole_screen() {
+        for (beast, rate) in [(Beast::Rabbit, 20.0), (Beast::Turkey, 20.0)] {
+            let mut seen = Vec::new();
+            for i in 0..(2 * 3600 * 2) {
+                if let Some(v) = guest(i as f32 * 0.5, rate, 5, beast) {
+                    assert_eq!(v.beast, beast);
+                    assert!(v.x.abs() <= 0.76 && (0.0..1.0).contains(&v.gait) && v.size > 0.0, "{v:?}");
+                    seen.push(v.x.abs());
+                }
+            }
+            assert!(!seen.is_empty(), "{beast:?} never came");
+            assert!(seen.iter().any(|x| *x < 0.2), "{beast:?} never crossed the middle");
+        }
+        assert_eq!(guest(100.0, 0.0, 5, Beast::Rabbit), None);
+        assert_eq!(guest(f32::NAN, 10.0, 5, Beast::Turkey), None);
+    }
 
     /// Flights starting within `hours`, sampled finely enough to see each.
     fn flights(per_hour: f32, seed: u32, hours: u32) -> usize {
@@ -491,6 +544,7 @@ mod tests {
                     assert!((69.5..=110.5).contains(&run), "a fox's walk of {run} s");
                     assert!((0.021..=0.025).contains(&first.size), "fox size {}", first.size);
                 }
+                Beast::Rabbit | Beast::Turkey => unreachable!("only a festival's guests are these"),
             }
             // It comes in beyond one edge and goes out beyond the other.
             assert!(first.x * first.dir < -0.7 && last.x * first.dir > 0.7, "{first:?} {last:?}");

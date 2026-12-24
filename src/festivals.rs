@@ -162,6 +162,15 @@ pub struct Look {
     pub count: u8,
     pub drift: Option<Drift>,
     pub fireworks: Option<Fireworks>,
+    /// A beast that calls round on the day, and how often an hour.
+    pub guest: Option<Guest>,
+}
+
+/// A festival's guest on the ground: Easter's rabbit, Thanksgiving's turkey.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guest {
+    pub beast: crate::wildlife::Beast,
+    pub per_hour: f32,
 }
 
 impl Look {
@@ -174,6 +183,7 @@ impl Look {
         count: 0,
         drift: None,
         fireworks: None,
+        guest: None,
     };
 
     /// `self` with what it leaves unsaid taken from `other`.
@@ -188,6 +198,7 @@ impl Look {
             count,
             drift: self.drift.or(other.drift),
             fireworks: self.fireworks.or(other.fireworks),
+            guest: self.guest.or(other.guest),
         }
     }
 }
@@ -511,6 +522,7 @@ fn easter_week(date: Date) -> Option<Look> {
         lights: if off >= -2 { 0.8 } else { 0.4 },
         palette: Palette::Pastel,
         motif: Motif::Egg,
+        guest: Some(Guest { beast: crate::wildlife::Beast::Rabbit, per_hour: 12.0 }),
         ..look("easter")
     })
 }
@@ -641,6 +653,7 @@ fn thanksgiving(date: Date) -> Option<Look> {
         lights: 0.5 * s,
         palette: Palette::Gold,
         drift: Some(Drift { shape: DriftShape::Leaf, amount: 0.3 + 0.7 * s, colour: Some(AMBER_LEAF), rising: false }),
+        guest: Some(Guest { beast: crate::wildlife::Beast::Turkey, per_hour: 12.0 * s }),
         ..look("thanksgiving")
     })
 }
@@ -756,6 +769,15 @@ mod tests {
         assert_eq!(on(2026, 7, 14).name, "bastille day");
         assert_eq!(on(2026, 11, 5).fireworks.map(|f| f.palette), Some(FireworkPalette::Gold));
         assert_eq!(on(2026, 11, 11).motif, Motif::Poppy);
+    }
+
+    #[test]
+    fn a_rabbit_calls_in_easter_week_and_a_turkey_at_thanksgiving() {
+        let guest = |m, d| festival(Date::md(m, d).in_year(2027)).guest.map(|g| g.beast);
+        assert_eq!(guest(3, 27), Some(crate::wildlife::Beast::Rabbit));
+        assert_eq!(guest(3, 10), None);
+        assert_eq!(guest(11, 25), Some(crate::wildlife::Beast::Turkey));
+        assert_eq!(guest(9, 10), None);
     }
 
     #[test]

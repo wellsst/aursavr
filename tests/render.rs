@@ -2365,7 +2365,13 @@ fn an_owl_is_one_dark_bird_in_both_formats_and_efficient_draws_none() {
 }
 
 fn a_visitor(beast: aursavr::wildlife::Beast, x: f32) -> aursavr::wildlife::Visitor {
-    let size = if beast == aursavr::wildlife::Beast::Deer { 0.05 } else { 0.024 };
+    use aursavr::wildlife::Beast;
+    let size = match beast {
+        Beast::Deer => 0.05,
+        Beast::Turkey => 0.042,
+        Beast::Rabbit => 0.03,
+        Beast::Fox => 0.024,
+    };
     aursavr::wildlife::Visitor { beast, x, dir: 1.0, size, gait: 0.2 }
 }
 
@@ -2380,7 +2386,7 @@ fn a_visitor_stands_on_the_ground_in_both_formats_and_never_lights_anything() {
             let base = realistic(hz);
             let mut shot = |p: &SceneParams| render_target(&gpu, &mut renderer, p, format, size, size, 1.0);
             let without = shot(&base);
-            for beast in [Beast::Deer, Beast::Fox] {
+            for beast in [Beast::Deer, Beast::Fox, Beast::Rabbit, Beast::Turkey] {
                 let with = shot(&SceneParams { visitor: Some(a_visitor(beast, 0.0)), ..base });
                 let changed = changed_pixels(&without, &with);
                 assert!(changed > 150, "{format:?} {hz:?} {beast:?}: hardly shows ({changed} pixels)");
@@ -2408,7 +2414,7 @@ fn a_visitor_is_off_the_screen_at_either_end_and_efficient_draws_none() {
     let base = realistic(Horizon::Pines);
     let without = scene(&gpu, &mut renderer, &base, size);
     for x in [-0.62f32, 0.62] {
-        for beast in [Beast::Deer, Beast::Fox] {
+        for beast in [Beast::Deer, Beast::Fox, Beast::Rabbit, Beast::Turkey] {
             let with = scene(&gpu, &mut renderer, &SceneParams { visitor: Some(a_visitor(beast, x)), ..base }, size);
             assert!(without == with, "{beast:?} at {x}: on the screen");
         }
