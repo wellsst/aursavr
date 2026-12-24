@@ -264,6 +264,7 @@ fn main() {
             snowfall: 0.0,
             loop_clock: 0.0,
             moon: None,
+            moon_look: aursavr::moon::MoonLook::PLAIN,
             flock: None,
             visitor: None,
             loon: None,
@@ -273,6 +274,7 @@ fn main() {
         };
         aursavr::scene::decorate(&mut params, aursavr::scene::Occasions::Auto, date, time);
         aursavr::scene::add_moon(&mut params, true, moon);
+        aursavr::scene::add_moon_look(&mut params, true, date);
         aursavr::scene::add_wildlife(&mut params, true, date, time);
         // Geese come out on their own with a date; an owl and the walkers fly
         // and walk all year, so a dump shows them only when asked.

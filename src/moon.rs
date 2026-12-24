@@ -1,6 +1,7 @@
 //! The moon's phase, worked out from the date alone (no network, no place),
 //! and where the moon hangs.
 
+use crate::calendar::Date;
 use crate::camera::stretch_unit;
 
 /// The mean time from one new moon to the next, in days. The real one runs
@@ -46,6 +47,96 @@ pub fn phase(year: i32, month: u8, day: u8) -> f32 {
 /// The share of the moon's face that is lit at `phase`, 0 to 1.
 pub fn lit(phase: f32) -> f32 {
     (1.0 - (std::f32::consts::TAU * phase).cos()) * 0.5
+}
+
+/// How the moon looks beyond its phase: tinted (red in an eclipse, orange at
+/// the harvest), larger (low and golden, as the moon looks), or ringed by a
+/// halo of thin cloud.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoonLook {
+    /// Multiplies the moon's light, linear.
+    pub tint: [f32; 3],
+    /// Multiplies its radius.
+    pub scale: f32,
+    /// The strength of a halo ring round it, 0 for none.
+    pub ring: f32,
+}
+
+impl MoonLook {
+    pub const PLAIN: MoonLook = MoonLook { tint: [1.0; 3], scale: 1.0, ring: 0.0 };
+}
+
+/// Lunar eclipses 2026 to 2035 (NASA's catalogue, checked 2026-12-25): total
+/// ones, which turn the moon red, and partial ones, which darken and warm it.
+const TOTAL_ECLIPSES: [(i32, u8, u8); 8] = [
+    (2026, 3, 3), (2028, 12, 31), (2029, 6, 26), (2029, 12, 20),
+    (2032, 4, 25), (2032, 10, 18), (2033, 4, 14), (2033, 10, 8),
+];
+const PARTIAL_ECLIPSES: [(i32, u8, u8); 6] = [
+    (2026, 8, 28), (2028, 1, 12), (2028, 7, 6), (2030, 6, 15), (2034, 9, 28), (2035, 8, 19),
+];
+
+/// The calendar day (days since 1970-01-01) of the full moon that ends cycle
+/// `k` (counted from the epoch), by the mean cycle.
+fn full_moon_day(k: i64) -> i64 {
+    let (ey, em, ed, eh) = NEW_MOON_EPOCH;
+    let epoch = days_from_civil(ey, em, ed) as f64 + eh / 24.0;
+    (epoch + (k as f64 + 0.5) * SYNODIC_DAYS).floor() as i64
+}
+
+/// The full moon whose night `day` is (the day itself or the one after, as
+/// the mean cycle can be most of a day off), as its own day.
+fn full_moon_of(day: i64) -> Option<(i64, i64)> {
+    let (ey, em, ed, _) = NEW_MOON_EPOCH;
+    let since = (day - days_from_civil(ey, em, ed)) as f64;
+    let k = (since / SYNODIC_DAYS - 0.5).round() as i64;
+    let fm = full_moon_day(k);
+    ((fm..=fm + 1).contains(&day)).then_some((k, fm))
+}
+
+/// Whether `date` is within a day after one of `table` (an eclipse is on the
+/// night of its date or the one before, depending on where you are).
+fn eclipse_night(date: Date, table: &[(i32, u8, u8)]) -> bool {
+    let is = |d: Date| table.iter().any(|&(year, month, day)| d.year == year && d.month == month && d.day == day);
+    is(date) || is(crate::festivals::from_days(crate::festivals::days(date.year, date.month, date.day) + 1))
+}
+
+/// The moon's look on `date`.
+pub fn look(date: Date) -> MoonLook {
+    let plain = MoonLook::PLAIN;
+    if eclipse_night(date, &TOTAL_ECLIPSES) {
+        return MoonLook { tint: [0.52, 0.14, 0.07], ..plain };
+    }
+    if eclipse_night(date, &PARTIAL_ECLIPSES) {
+        return MoonLook { tint: [0.92, 0.6, 0.45], ..plain };
+    }
+    // A feast whose moon is the point of it.
+    if matches!(crate::festivals::days_from_mid_autumn(date), Some(0)) {
+        return MoonLook { tint: [1.0, 0.9, 0.7], scale: 1.2, ring: 0.0 };
+    }
+    let today = crate::festivals::days(date.year, date.month, date.day);
+    let Some((k, full)) = full_moon_of(today) else {
+        return plain;
+    };
+    // The full moon nearest the autumn equinox is the harvest moon, the next
+    // the hunter's; low in the sky they look large and golden.
+    let off = full - crate::festivals::days(date.year, 9, 23);
+    if off.abs() <= 14 {
+        return MoonLook { tint: [1.0, 0.78, 0.55], scale: 1.2, ring: 0.0 };
+    }
+    if (15..=44).contains(&off) {
+        return MoonLook { tint: [1.0, 0.84, 0.64], scale: 1.12, ring: 0.0 };
+    }
+    // The second full moon in a month is a blue moon.
+    let (this, last) = (crate::festivals::from_days(full), crate::festivals::from_days(full_moon_day(k - 1)));
+    if (this.year, this.month) == (last.year, last.month) {
+        return MoonLook { tint: [0.8, 0.9, 1.12], ..plain };
+    }
+    // November's full moon is the lantern festivals' (Loy Krathong, Yi Peng).
+    if this.month == 11 {
+        return MoonLook { tint: [1.0, 0.93, 0.8], scale: 1.1, ring: 0.0 };
+    }
+    plain
 }
 
 /// Thinner than this and the moon is not worth drawing.
@@ -189,5 +280,47 @@ mod tests {
         for (y, m, d) in [(2024, 2, 29), (2000, 2, 29), (1999, 12, 31), (2100, 3, 1), (1900, 1, 1)] {
             assert!((0.0..1.0).contains(&phase(y, m, d)), "{y}-{m}-{d}");
         }
+    }
+
+    fn on(year: i32, month: u8, day: u8) -> MoonLook {
+        look(Date { year, month, day })
+    }
+
+    #[test]
+    fn a_total_eclipse_turns_the_moon_red_for_two_nights_and_a_partial_one_warm() {
+        for (m, d) in [(3, 2), (3, 3)] {
+            let t = on(2026, m, d).tint;
+            assert!(t[0] > 2.5 * t[2] && t[0] < 0.8, "3-{d}: {t:?}");
+        }
+        assert_eq!(on(2026, 3, 10), MoonLook::PLAIN);
+        let partial = on(2026, 8, 28).tint;
+        assert!(partial[0] > partial[2] && partial[0] > 0.8, "{partial:?}");
+    }
+
+    #[test]
+    fn each_year_has_a_harvest_moon_and_the_blue_moon_of_2026_is_at_the_end_of_may() {
+        let year = |y: i32| -> Vec<(u8, u8, MoonLook)> {
+            (crate::festivals::days(y, 1, 1)..crate::festivals::days(y + 1, 1, 1))
+                .map(crate::festivals::from_days)
+                .map(|d| (d.month, d.day, look(d)))
+                .collect()
+        };
+        for y in [2026, 2027, 2028, 2030] {
+            let all = year(y);
+            let harvest: Vec<_> = all.iter().filter(|(_, _, l)| l.scale == 1.2 && l.tint[2] < 0.6).collect();
+            assert!((1..=2).contains(&harvest.len()), "{y}: {harvest:?}");
+            assert!(matches!(harvest[0].0, 9 | 10), "{y}: {:?}", harvest[0]);
+        }
+        let blue: Vec<_> = year(2026).into_iter().filter(|(_, _, l)| l.tint[2] > 1.0).collect();
+        assert!((1..=2).contains(&blue.len()), "{blue:?}");
+        assert!(blue.iter().all(|b| b.0 == 5 && b.1 >= 29 || b.0 == 6 && b.1 <= 2), "{blue:?}");
+    }
+
+    #[test]
+    fn the_mid_autumn_moon_is_big_and_warm_on_the_night_only() {
+        // Mid-Autumn 2026 is 25 September.
+        let night = on(2026, 9, 25);
+        assert!(night.scale > 1.1 && night.tint[2] < night.tint[0]);
+        assert_eq!(on(2026, 9, 23).scale, 1.0);
     }
 }

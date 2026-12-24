@@ -392,6 +392,7 @@ impl SettingsView {
         params.time = self.anim_time;
         decorate(&mut params, cfg.occasions, calendar::today(), wall);
         crate::scene::add_moon(&mut params, cfg.moon, calendar::today_moon());
+        crate::scene::add_moon_look(&mut params, cfg.moon, calendar::today());
         crate::scene::add_planets(&mut params, cfg.planets);
         crate::scene::add_milky_way(&mut params, cfg.milky_way);
         crate::scene::add_satellites(&mut params, cfg.satellites, wall);

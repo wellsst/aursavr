@@ -102,6 +102,8 @@ struct Uniforms {
     /// The day's festival: the lights' palette, the window's motif, how many
     /// candles of it are lit, and 0.
     festival: [f32; 4],
+    /// The moon's tint (r, g, b) and the strength of a halo ring round it.
+    moon_look: [f32; 4],
     /// What drifts by: (shape from 1, 0 for none; amount; rising; 0) and
     /// (colour r, g, b; 1 for a mix of festive colours).
     drift_a: [f32; 4],
@@ -192,7 +194,8 @@ impl Uniforms {
             village: if real { p.village } else { 0.0 },
             bethlehem: if real { p.bethlehem } else { 0.0 },
             meteor_place: meteor.map_or([0.0; 4], |m| [m.start[0], m.start[1], m.dir[0], m.dir[1]]),
-            moon_place: moon.map_or([0.0; 4], |m| [m.place[0], m.place[1], m.radius, m.phase]),
+            moon_place: moon.map_or([0.0; 4], |m| [m.place[0], m.place[1], m.radius * p.moon_look.scale, m.phase]),
+            moon_look: [p.moon_look.tint[0], p.moon_look.tint[1], p.moon_look.tint[2], p.moon_look.ring],
             flock_place: flock.map_or([0.0; 4], |f| [f.y, f.dir, f.progress, f.size]),
             visitor_place: visitor.map_or([0.0; 4], |v| {
                 let kind = match v.beast {
@@ -953,7 +956,7 @@ mod tests {
     #[test]
     fn uniform_block_size_matches_the_shader() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 848);
+        assert_eq!(size, 864);
         assert_eq!(size % 16, 0);
     }
 }

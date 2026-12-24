@@ -187,6 +187,8 @@ pub struct SceneParams {
     pub snowfall: f32,
     /// Where the flakes' and fireflies' loop is, 0..1.
     pub loop_clock: f32,
+    /// How the moon looks beyond its phase (see [`add_moon_look`]).
+    pub moon_look: crate::moon::MoonLook,
     /// The moon, if one shows (see [`add_moon`]).
     pub moon: Option<Moon>,
     /// The flock of geese crossing the sky, if there is one (see
@@ -293,6 +295,7 @@ pub fn scene_params(cfg: &Config, t: f32, seed: u32) -> SceneParams {
         snowfall: 0.0,
         loop_clock: 0.0,
         moon: None,
+        moon_look: crate::moon::MoonLook::PLAIN,
         flock: None,
         visitor: None,
         loon: None,
@@ -337,6 +340,15 @@ pub fn add_moon(p: &mut SceneParams, on: bool, phase: Option<f32>) {
     p.moon = match (on, phase, p.realism) {
         (true, Some(phase), Realism::Realistic) => moon(phase, p.seed),
         _ => None,
+    };
+}
+
+/// Give the moon the look the day calls for (red in an eclipse, golden at the
+/// harvest, and so on). It goes with the moon setting, not the occasions one.
+pub fn add_moon_look(p: &mut SceneParams, on: bool, date: Option<Date>) {
+    p.moon_look = match (on, date, p.realism) {
+        (true, Some(date), Realism::Realistic) => crate::moon::look(date),
+        _ => crate::moon::MoonLook::PLAIN,
     };
 }
 

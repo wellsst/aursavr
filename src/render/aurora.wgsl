@@ -80,6 +80,7 @@ struct Uniforms {
     milky_a: vec4<f32>,       // the Milky Way: direction x and y, offset, strength (0 for none)
     milky_b: vec4<f32>,       // where along it is brightest, then zeros
     festival: vec4<f32>,      // the lights' palette, the window's motif, how many candles are lit, 0
+    moon_look: vec4<f32>,     // the moon's tint (r, g, b), and the strength of a halo ring round it
     drift_a: vec4<f32>,       // what drifts by: shape (1 to 8; 0 for none), amount, rising, 0
     drift_b: vec4<f32>,       // its colour, then 1 for a mix of festive colours
     bursts: array<BurstData, 3>,
@@ -2453,13 +2454,20 @@ fn moon_pixel(uv: vec2<f32>) -> vec4<f32> {
     let halo = share * (0.09 * exp(-1.8 * beyond) + 0.012) * fade * fade;
     // (It lies over the dark side of the disc too, so that side does not
     // stand out as a hole in the glow.)
-    light += vec3<f32>(0.70, 0.80, 1.0) * halo;
+    light += vec3<f32>(0.70, 0.80, 1.0) * u.moon_look.xyz * halo;
+    // A ring of thin cloud round it: red inside, blue outside, as ice halos are.
+    if (u.moon_look.w > 0.0) {
+        let across = (dist - 5.2) / 0.32;
+        let band = exp(-across * across) * u.moon_look.w * fade;
+        let spectrum = mix(vec3<f32>(1.0, 0.55, 0.45), vec3<f32>(0.5, 0.7, 1.0), smoothstep(-1.0, 1.0, across));
+        light += spectrum * (0.1 * band * (0.4 + 0.6 * share));
+    }
     // The disc: pale, with dark seas, its unlit part only faintly there.
     // Dark seas, the grain of highlands and craters, and a little darkening
     // toward the edge so the disc reads as a ball.
     let limb = 0.8 + 0.2 * sqrt(max(1.0 - dist * dist, 0.0));
     let albedo = (1.0 - 0.45 * moon_sea(d)) * moon_grain(d) * limb;
-    let face_light = vec3<f32>(1.0, 0.96, 0.88) * (MOON_LIGHT * albedo * lit)
+    let face_light = vec3<f32>(1.0, 0.96, 0.88) * u.moon_look.xyz * (MOON_LIGHT * albedo * lit)
         + vec3<f32>(0.008, 0.012, 0.028) * (1.0 - lit);
     // The aurora lies in front of the moon, so the unlit side only half hides
     // what is behind it (it still dims the stars there); the lit side hides

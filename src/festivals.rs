@@ -219,6 +219,11 @@ pub fn from_days(z: i64) -> Date {
     Date { year, month, day }
 }
 
+/// How many days `date` is after the Mid-Autumn Festival, if one is near.
+pub fn days_from_mid_autumn(date: Date) -> Option<i64> {
+    from_table(date, &MID_AUTUMN)
+}
+
 fn day_number(date: Date) -> i64 {
     days(date.year, date.month, date.day)
 }

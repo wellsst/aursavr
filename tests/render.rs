@@ -44,6 +44,7 @@ fn params(seed: u32, horizon: Horizon) -> SceneParams {
         snowfall: 0.0,
         loop_clock: 0.0,
         moon: None,
+        moon_look: aursavr::moon::MoonLook::PLAIN,
         flock: None,
         visitor: None,
         loon: None,
@@ -1221,6 +1222,42 @@ fn drifting_shapes_move_over_time_and_efficient_draws_none() {
     let efficient = SceneParams { realism: Realism::Efficient, ..now };
     let plain = SceneParams { realism: Realism::Efficient, loop_clock: 0.37, ..realistic(Horizon::Pines) };
     assert!(shot(efficient) == shot(plain), "Efficient drew drifting shapes");
+}
+
+// ---- the moon's looks ----------------------------------------------------
+
+fn moon_at(hz: Horizon, look: aursavr::moon::MoonLook) -> SceneParams {
+    let mut p = SceneParams { loop_clock: 0.37, moon_look: look, ..realistic(hz) };
+    aursavr::scene::add_moon(&mut p, true, Some(0.5));
+    p.moon_look = look;
+    p
+}
+
+#[test]
+fn an_eclipse_reddens_the_moon_and_a_ring_adds_light_round_it() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1920u32, 1080u32);
+    let mut shot = |p: SceneParams| scene(&gpu, &mut renderer, &p, size);
+    let plain = shot(moon_at(Horizon::Pines, aursavr::moon::MoonLook::PLAIN));
+    let red = shot(moon_at(Horizon::Pines, aursavr::moon::MoonLook { tint: [0.52, 0.14, 0.07], ..aursavr::moon::MoonLook::PLAIN }));
+    let big = shot(moon_at(Horizon::Pines, aursavr::moon::MoonLook { scale: 1.3, ..aursavr::moon::MoonLook::PLAIN }));
+    let ring = shot(moon_at(Horizon::Pines, aursavr::moon::MoonLook { ring: 1.0, ..aursavr::moon::MoonLook::PLAIN }));
+    let (r, g, b, n) = bright_sums(&red);
+    let (pr, pg, pb, pn) = bright_sums(&plain);
+    assert!(n > 100 && pn > 100, "no moon: {n} {pn}");
+    // Red against plain: the blue and green fall much more than the red.
+    assert!(b * pr < pb * r * 6 / 10 && g * pr < pg * r * 8 / 10, "not red: {r},{g},{b} against {pr},{pg},{pb}");
+    assert!(changed_pixels(&plain, &big) > 100, "the big moon is the same size");
+    assert!(changed_pixels(&plain, &ring) > 200, "no ring");
+}
+
+/// The summed red, green and blue of the brightest pixels (over 150 in any
+/// channel) in a picture, and how many there are.
+fn bright_sums(img: &[u8]) -> (u64, u64, u64, u64) {
+    img.chunks(4).filter(|c| c[0].max(c[1]).max(c[2]) > 150).fold((0, 0, 0, 0), |a, c| {
+        (a.0 + u64::from(c[0]), a.1 + u64::from(c[1]), a.2 + u64::from(c[2]), a.3 + 1)
+    })
 }
 
 // ---- the Star of Bethlehem ---------------------------------------------

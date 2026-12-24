@@ -254,6 +254,7 @@ mod tests {
             snowfall: 0.0,
             loop_clock: 0.0,
             moon: None,
+            moon_look: crate::moon::MoonLook::PLAIN,
             flock: None,
             visitor: None,
             loon: None,

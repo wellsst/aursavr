@@ -136,6 +136,7 @@ fn main() {
             let mut params = scene_params(&cfg, t, *seed);
             decorate(&mut params, cfg.occasions, date, t);
             aursavr::scene::add_moon(&mut params, cfg.moon, moon);
+            aursavr::scene::add_moon_look(&mut params, cfg.moon, date);
             if planets {
                 aursavr::scene::add_planets(&mut params, true);
             }
