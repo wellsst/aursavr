@@ -96,6 +96,28 @@ pub fn planets(seed: u32, moon: Option<[f32; 2]>) -> [Planet; PLANETS] {
     out
 }
 
+/// Where the Star of Bethlehem hangs over a screen with `seed`: a high place
+/// of its own for each launch, so a bright point never sits on the same
+/// pixels from one start to the next (the screen is for saving, not marking).
+/// It keeps clear of the moon's place and the planets, whether or not they show,
+/// so it holds still for good once the saver has started. Same units as
+/// [`Planet::place`].
+pub fn star_place(seed: u32) -> [f32; 2] {
+    let moon = crate::moon::place(seed);
+    // (The attempt goes in as the stretch number, not the salt: screens whose
+    // seeds differ in a few low bits must not share a draw.)
+    let unit = |n: u32| stretch_unit(seed, n, 0x7a1c_4d95);
+    let planets = planets(seed, Some(moon));
+    for attempt in 0..32u32 {
+        let place = [(0.72 * unit(2 * attempt) - 0.36) as f32, (0.62 + 0.22 * unit(2 * attempt + 1)) as f32];
+        if apart(place, moon) >= FROM_MOON && planets.iter().all(|p| apart(place, p.place) >= FROM_EACH_OTHER) {
+            return place;
+        }
+    }
+    // The far side of the sky from the moon always clears it.
+    [if moon[0] > 0.0 { -0.34 } else { 0.34 }, 0.7]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +170,27 @@ mod tests {
         let (v, j, m, s) = (power(Kind::Venus), power(Kind::Jupiter), power(Kind::Mars), power(Kind::Saturn));
         let (v, j, m, s) = (v.unwrap(), j.unwrap(), m.unwrap(), s.unwrap());
         assert!(v > j && j > m && m > s, "{v} {j} {m} {s}");
+    }
+
+    #[test]
+    fn the_star_of_bethlehem_has_its_own_place_for_each_screen_and_keeps_clear() {
+        let mut places = std::collections::HashSet::new();
+        let (mut left, mut right) = (false, false);
+        for seed in 0..500 {
+            let m = moon(0.5, seed).expect("a full moon").place;
+            let at = star_place(seed);
+            assert_eq!(at, star_place(seed), "seed {seed}: it moved");
+            assert!((-0.36..=0.36).contains(&at[0]), "seed {seed}: x {}", at[0]);
+            assert!((0.62..=0.84).contains(&at[1]), "seed {seed}: y {}", at[1]);
+            assert!(apart(at, m) >= 0.32, "seed {seed}: {at:?} by the moon at {m:?}");
+            for p in planets(seed, Some(m)) {
+                assert!(apart(at, p.place) >= 0.15, "seed {seed}: {at:?} on a planet at {:?}", p.place);
+            }
+            places.insert((at[0].to_bits(), at[1].to_bits()));
+            left |= at[0] < -0.2;
+            right |= at[0] > 0.2;
+        }
+        assert!(places.len() >= 450, "only {} places in 500 screens", places.len());
+        assert!(left && right, "it never reached both sides of the sky");
     }
 }

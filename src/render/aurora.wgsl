@@ -84,6 +84,7 @@ struct Uniforms {
     ufo: vec4<f32>,           // a flying saucer: place (x, y), how much it shows, 0
     drift_a: vec4<f32>,       // what drifts by: shape (1 to 8; 0 for none), amount, rising, 0
     drift_b: vec4<f32>,       // its colour, then 1 for a mix of festive colours
+    star_place: vec4<f32>,    // the Star of Bethlehem's place (x, y), read like the moon's, then zeros
     bursts: array<BurstData, 3>,
     islands: array<IslandData, 5>, // realistic only (see load_island)
 };
@@ -2579,21 +2580,16 @@ fn fs_planet_srgb(in: PlanetOut) -> @location(0) vec4<f32> {
 // ---- the Star of Bethlehem -------------------------------------------------
 //
 // One bright golden star, long-rayed (a vertical beam longer than the cross
-// arm), at a fixed place in the sky like the moon, kept clear of the moon.
+// arm), at a place in the sky of its own that differs from one start to the
+// next (the CPU picks it, clear of the moon), fixed like the moon's.
 // Drawn as light behind the land at the target's resolution.
 
 const STAR_REACH_X: f32 = 60.0;    // the quad's half-size, in target pixels
 const STAR_REACH_Y: f32 = 130.0;
 
-// Where the star is on the screen: its own place, or the mirrored one if the
-// moon is near.
+// Where the star is on the screen.
 fn star_center() -> vec2<f32> {
-    let a = sky_to_screen(vec2<f32>(0.34, 0.66));
-    let b = sky_to_screen(vec2<f32>(0.66, 0.66));
-    if (u.moon_place.z > 0.0 && length(moon_center() - a) < 0.2) {
-        return b;
-    }
-    return a;
+    return sky_to_screen(u.star_place.xy);
 }
 
 struct StarOut {

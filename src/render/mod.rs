@@ -111,6 +111,8 @@ struct Uniforms {
     drift_a: [f32; 4],
     drift_b: [f32; 4],
     /// Each burst's (centre x, centre y, radius, age) and (colour, seed).
+    /// The Star of Bethlehem's place (x, y), then 0, 0.
+    star_place: [f32; 4],
     bursts: [[[f32; 4]; 2]; fireworks::LANES],
     islands: [[[f32; 4]; 4]; islands::MAX_ISLANDS],
 }
@@ -231,6 +233,12 @@ impl Uniforms {
             flock_more: flock.map_or([0.0; 4], |f| {
                 [f.count.min(crate::wildlife::MAX_GEESE) as f32, f.beat, f32::from(f.owl), f32::from(f.sleigh)]
             }),
+            star_place: if real && p.bethlehem > 0.0 {
+                let at = crate::planets::star_place(p.seed);
+                [at[0], at[1], 0.0, 0.0]
+            } else {
+                [0.0; 4]
+            },
             bursts: p.bursts.map(|b| match b.filter(|_| real) {
                 Some(b) => [
                     [b.center[0], b.center[1], b.radius, b.age],
@@ -979,7 +987,7 @@ mod tests {
     #[test]
     fn uniform_block_size_matches_the_shader() {
         let size = std::mem::size_of::<Uniforms>();
-        assert_eq!(size, 880);
+        assert_eq!(size, 896);
         assert_eq!(size % 16, 0);
     }
 }

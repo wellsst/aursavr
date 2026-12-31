@@ -1323,6 +1323,44 @@ fn the_star_of_bethlehem_lights_the_sky_only_and_grows_with_its_strength() {
     }
 }
 
+/// Each launch hangs the star in a place of its own (a bright point must not
+/// sit on the same pixels start after start): it lands where `star_place`
+/// says, and the places differ.
+#[test]
+fn the_star_of_bethlehem_hangs_in_a_different_place_for_each_launch() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let size = (1280u32, 720u32);
+    let mut found = Vec::new();
+    for seed in 1..=8u32 {
+        let base = SceneParams { seed, ..realistic(Horizon::Pines) };
+        let none = scene(&gpu, &mut renderer, &base, size);
+        let full = scene(&gpu, &mut renderer, &SceneParams { bethlehem: 1.0, ..base }, size);
+        // Where the light it added is, by weight.
+        let (mut sum, mut cx, mut cy) = (0.0f64, 0.0f64, 0.0f64);
+        for (i, (a, b)) in none.chunks_exact(4).zip(full.chunks_exact(4)).enumerate() {
+            let w = f64::from(luma(b).saturating_sub(luma(a)));
+            sum += w;
+            cx += w * f64::from(i as u32 % size.0);
+            cy += w * f64::from(i as u32 / size.0);
+        }
+        assert!(sum > 3000.0, "seed {seed}: the star hardly shows");
+        let (cx, cy) = (cx / sum, cy / sum);
+        let at = aursavr::planets::star_place(seed);
+        let (want_x, want_y) = ((0.5 + f64::from(at[0])) * f64::from(size.0), (1.0 - f64::from(at[1])) * f64::from(size.1));
+        assert!((cx - want_x).abs() < 25.0, "seed {seed}: star at x {cx:.0}, place says {want_x:.0}");
+        // (Its tail trails below the middle, so the weight sits a little low.)
+        assert!((cy - want_y).abs() < 60.0, "seed {seed}: star at y {cy:.0}, place says {want_y:.0}");
+        found.push((cx, cy));
+    }
+    let spread = |f: fn(&(f64, f64)) -> f64| {
+        let v: Vec<f64> = found.iter().map(f).collect();
+        v.iter().cloned().fold(f64::MIN, f64::max) - v.iter().cloned().fold(f64::MAX, f64::min)
+    };
+    assert!(spread(|p| p.0) > 250.0, "the star hardly moves from side to side: {found:?}");
+    assert!(spread(|p| p.1) > 40.0, "the star hardly moves up and down: {found:?}");
+}
+
 #[test]
 fn efficient_draws_no_star_of_bethlehem() {
     let Some(gpu) = gpu() else { return };
